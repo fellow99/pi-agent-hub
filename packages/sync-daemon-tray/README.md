@@ -1,39 +1,53 @@
+[中文](./README_zh.md) | English
+
 # @pi-agent-hub/sync-daemon-tray
 
-Tauri v2 + 静态 HTML 的系统托盘/菜单栏程序：守护 `@pi-agent-hub/sync-daemon` + 配置界面。仅 Windows/macOS。
-
-## 功能（301-sync-daemon-tray）
-
-- **启动链**：托盘启动时优先用内置 Node（`resources/node`）执行 `sync-daemon-starter.js`
-  → 失败则尝试 `npx -y @pi-agent-hub/sync-daemon run ...` → 全部失败弹错误窗并保持托盘驻留。
-- **托盘菜单**：配置 / 暂停同步（进程级停止 daemon）/ 继续同步（重新拉起）/ 退出（停止 daemon 后退出）。
-- **配置页**：textarea 编辑整份 `~/.pi-agent-hub/sync-daemon.json`（保存前 JSON 校验，合法才落盘并重启 daemon）；
-  开机自启 checkbox（用户级，Windows HKCU Run / macOS LaunchAgent）。
-- **单实例**：重复启动只聚焦已有窗口，避免双托盘/双 daemon。
-
-## 本地开发 / 联调
+> Tauri v2 system-tray / menu-bar app (Windows + macOS) that supervises `@pi-agent-hub/sync-daemon` and provides a
+> configuration editor. It contains **no business logic**: it does not collect, parse or upload anything, and it
+> never talks to the hub.
 
 ```bash
-# 工程构建（JS 侧；根 pnpm build 不触发 Rust）
-pnpm install && pnpm build
-
-# 组装安装包资源（下载 Node v26.13.0 + 复制 daemon/插件/node_modules 到 src-tauri/resources）
+pnpm install && pnpm build                                  # JS side only; Rust is not built here
 node packages/sync-daemon-tray/scripts/assemble-resources.mjs --target win-x64
-
-# 编译/运行 Tauri（需 Rust + 平台 WebView2）
-pnpm --filter @pi-agent-hub/sync-daemon-tray tauri:dev
-pnpm --filter @pi-agent-hub/sync-daemon-tray tauri:build
+pnpm --filter @pi-agent-hub/sync-daemon-tray tauri:dev      # needs Rust + platform WebView
+pnpm --filter @pi-agent-hub/sync-daemon-tray tauri:build    # installer
 ```
 
-调试模式（本地仓库联调，不经内置 node_modules）用环境变量指到本仓库：
+## What it does
 
-| 变量 | 说明 |
+| Concern | Behaviour |
 |---|---|
-| `PI_AGENT_HUB_NODE` | 指定 node 可执行文件（默认内置 node，否则系统 node） |
-| `PI_AGENT_HUB_DAEMON` | 指定 daemon 入口（默认 starter 三级解析：内置 node_modules → 全局 npm） |
-| `PI_AGENT_HUB_STARTER` | 指定 starter 路径（默认 `resources/sync-daemon-starter.js`） |
+| Launch chain | Spawns `sync-daemon-starter.js` with the bundled Node (`resources/node`); the starter resolves the daemon entry (env → bundled `node_modules` → global npm) |
+| Supervision | Restarts a crashed daemon with exponential backoff (1 s → 60 s); gives up once more than 5 consecutive fast failures are seen and writes a log line |
+| Tray menu | 配置 (open window) · 暂停/继续同步 (stop / re-start the daemon process) · 退出 (stop daemon, then quit) |
+| Config UI | Full `~/.pi-agent-hub/sync-daemon.json` in a textarea; JSON is validated before saving, then the daemon is restarted |
+| Autostart | User-level login item (`tauri-plugin-autostart`) |
+| Single instance | `tauri-plugin-single-instance` — a second launch focuses the existing window instead of starting a second tray/daemon |
+| Status | Reads the daemon process state and surfaces it as a status light in the window |
 
-例（开发期 dev 模式，dev 下 resource_dir 无内置资源，需显式指定）：
+## Tauri commands (used by `ui/app.js`)
+
+| Command | Purpose |
+|---|---|
+| `read_config` | Read and parse `~/.pi-agent-hub/sync-daemon.json` |
+| `write_config(value)` | Write the config (JSON validated) |
+| `daemon_status` | Current daemon state |
+| `start_daemon` / `stop_daemon` / `restart_daemon` | Process-level control |
+| `get_autostart` / `set_autostart(enabled)` | Login-item toggle |
+
+Rust side: `src-tauri/src/lib.rs` (tray menu built once and only re-labelled, avoiding the Windows context-menu
+detach bug; process-tree kill so orphaned grandchildren die too). Window config uses a strict CSP
+(`default-src 'self'`) and a plain static UI under `ui/` (no frontend framework).
+
+## Environment variables (debugging / dev mode)
+
+In `tauri dev` the resource directory has no bundled Node or `node_modules`, so point the tray at the repository:
+
+| Variable | Meaning |
+|---|---|
+| `PI_AGENT_HUB_NODE` | Node executable (default: bundled node, else system `node`) |
+| `PI_AGENT_HUB_DAEMON` | Explicit daemon entry file (e.g. `packages/sync-daemon/dist/main.js`) |
+| `PI_AGENT_HUB_STARTER` | Explicit starter script path |
 
 ```bash
 set PI_AGENT_HUB_NODE=node
@@ -42,11 +56,23 @@ set PI_AGENT_HUB_DAEMON=D:\pi-workspace\pi-agent-hub\packages\sync-daemon\dist\m
 pnpm --filter @pi-agent-hub/sync-daemon-tray tauri:dev
 ```
 
-## 打包
+## Packaging
 
-GitHub Actions：`.github/workflows/sync-daemon-tray.yml`，手动触发三矩阵（win-x64 / macos-arm64 / macos-x64），
-产 NSIS `.exe`（Windows）与 `.dmg`（macOS x2）。安装包内含：托盘程序、Node v26.13.0、`@pi-agent-hub/*` 全部运行时包、
-`sync-daemon-starter.js` 与 `node_modules`。当前不签名/不公证（规划暂缓项）。
+`scripts/assemble-resources.mjs --target <win-x64|darwin-arm64|darwin-x64>`:
 
-> 需 Rust/Cargo、Tauri CLI、平台 WebView2（Windows）/Xcode 工具链（macOS）。
-> 根 `pnpm build` 不构建 Rust，避免缺少 Cargo 时阻塞 JS 侧。
+1. downloads the pinned Node runtime (`v26.13.0`) and verifies it against `SHASUMS256.txt`;
+2. copies the built `@pi-agent-hub/*` runtime packages into `src-tauri/resources/node_modules`;
+3. copies `sync-daemon-starter.js`;
+4. writes `bundle-manifest.json` (node version/hash, packages, target, timestamp).
+
+`src-tauri/tauri.conf.json` maps those into installer resources. GitHub Actions
+(`.github/workflows/sync-daemon-tray.yml`) builds the three-target matrix and produces NSIS `.exe` / `.dmg`
+artifacts. **Code signing and notarization are not done** (deferred by design), and Windows requires the WebView2
+runtime (present on Windows 11 and recent Windows 10).
+
+## Notes and limits
+
+- Linux/headless hosts get no tray: run the daemon under `pm2` or a user-level systemd unit instead.
+- The tray only starts/stops the daemon process; pause/resume of *scheduling* is a daemon concern
+  (`POST /local/pause` on the daemon control API).
+- The root `pnpm build` intentionally skips Rust, so a machine without Cargo can still build the JS workspace.
