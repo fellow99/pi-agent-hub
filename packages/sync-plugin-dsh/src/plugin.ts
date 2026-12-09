@@ -318,7 +318,8 @@ export class DshPlugin {
   async listRunningSessions(): Promise<{ sessions: RunningSessionItem[] }> {
     let rawItems: unknown[] | undefined;
     try {
-      const data = await this.rpc<unknown>("session/list", {}, 30_000);
+      // dsh 网关（0.2.2-rc.3）要求 session/list 的 args 带 _request 包装（真机 E2E 发现）。
+      const data = await this.rpc<unknown>("session/list", { _request: {} }, 30_000);
       rawItems = extractListItems(data);
     } catch (error) {
       console.warn(`[sync-plugin-dsh] list_running_sessions failed: ${String(error)}`);
@@ -443,7 +444,7 @@ export class DshPlugin {
 /** 从 dsh session/list 响应中宽容提取会话项数组。rpc() 封装已剥 {result:{value}}
  *  一层，此处再容忍 items/sessions/顶层数组等形状（⬜ 真机响应校准中；
  *  形状不符返回 undefined，由调用方 warn + 降级）。 */
-function extractListItems(data: unknown): unknown[] | undefined {
+export function extractListItems(data: unknown): unknown[] | undefined {
   if (Array.isArray(data)) return data;
   const record = isRecord(data) ? data : undefined;
   if (!record) return undefined;
