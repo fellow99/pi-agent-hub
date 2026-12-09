@@ -669,3 +669,67 @@ export const MODEL_INFO_LIMITS = {
 export type FsResultPayload =
   | { ok: true; result: FsResultData }
   | { ok: false; error: FsError };
+
+// ---- 008-realtime-status：执行中会话实时同步 DTO ----
+
+/** 008：会话动态运行态（仅实时端点驱动；"active" = 执行中的会话）。 */
+export type SessionRunState = "active" | "idle";
+
+/** 008：插件 list_running_sessions 返回项（daemon 已知 agentId，不重复携带）。 */
+export interface RunningSessionItem {
+  nativeId: string;
+  state: SessionRunState;
+  updatedAt: number;
+  title?: string;
+  cwd?: string;
+}
+
+/** 008：daemon -> hub 批量实时推送体单项（状态 + 可选 delta entries）。 */
+export interface RealtimeSessionItem {
+  agentId: string;
+  nativeId: string;
+  state: SessionRunState;
+  updatedAt: number;
+  title?: string;
+  cwd?: string;
+  /** delta 增量（仅 active 会话携带；inline，估算超限时 daemon 省略并置 truncated）。 */
+  entries?: CanonicalEntry[];
+  since?: number;
+  truncated?: boolean;
+}
+
+/** 008：POST /api/v1/sessions/realtime 请求体。 */
+export interface RealtimeRequest {
+  requestId?: string;
+  sessions: RealtimeSessionItem[];
+}
+
+/** 008：实时推送单项回执。 */
+export interface RealtimeSessionResult {
+  hubSessionId: string;
+  state: SessionRunState;
+  merged: number;
+  skipped: number;
+  lastTimestamp: number;
+  lastEntryId: string;
+  entryCount: number;
+}
+
+/** 008：POST /api/v1/sessions/realtime 响应。 */
+export interface RealtimeResponse {
+  serverTime: number;
+  updated: number;
+  sessions: RealtimeSessionResult[];
+}
+
+/** 008 全链路时限与限额常量（daemon/console 循环与 hub 批上限唯一来源）。 */
+export const REALTIME_LIMITS = {
+  /** 实时循环轮询间隔（毫秒）——daemon 推送与 console 拉取共用。 */
+  intervalMs: 3_000,
+  /** daemon 单批推送会话数上限。 */
+  maxSessionsPerPush: 100,
+  /** 单会话 inline entries 估算上限（超出仅推状态，30 秒全量同步兜底）。 */
+  maxInlineBytes: 8 * 1024 * 1024,
+  /** pi-cli 候选会话 mtime 新鲜窗口（毫秒）。 */
+  piCandidateWindowMs: 120_000,
+} as const;

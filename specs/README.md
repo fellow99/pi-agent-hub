@@ -14,14 +14,14 @@
 |------|------|---------|------|
 | 整体 | 项目级顶层文档 | 10 | 结构、技术、架构、宪法、整体规格/方案/数据模型/测试、检查清单（含索引 README） |
 | 模块 | 公共模块（0XX） | 4 目录 / 8 文件 | protocol、pi-session、plugin-sdk、sync-session(004 需求，含 tasks/test-cases) |
-| 模块 | hub-service（1XX） | 3 目录 / 6 文件 | HTTP 边缘、存储同步、引导 |
-| 模块 | hub-console（2XX） | 1 目录 / 2 文件 | console 前端 |
+| 模块 | hub-service（1XX） | 4 目录 / 8 文件 | HTTP 边缘、存储同步、引导、实时接收 |
+| 模块 | hub-console（2XX） | 2 目录 / 4 文件 | console 前端、实时视图 |
 | 模块 | sync-daemon-tray（3XX） | 1 目录 / 2 文件 | Tauri 托盘 |
-| 模块 | sync-daemon（4XX） | 1 目录 / 2 文件 | 端侧守护 |
-| 模块 | sync-plugin-*（5XX） | 5 目录 / 10 文件 | pi-cli(CLI)/ opencode-serve / opencode-cli(CLI) / dsh / pi-web(Server API) 插件 |
-| **合计** | | **15 目录 / 42 文件** | |
+| 模块 | sync-daemon（4XX） | 2 目录 / 4 文件 | 端侧守护、实时推送 |
+| 模块 | sync-plugin-*（5XX） | 6 目录 / 12 文件 | pi-cli(CLI)/ opencode-serve / opencode-cli(CLI) / dsh / pi-web(Server API) / 会话运行态探测 |
+| **合计** | | **20 目录 / 50 文件** | |
 
-> 项目级顶层文档 10 个 + 模块级 15 目录（含 004 需求级 4 文件：spec/plan/tasks/test-cases）= 42 个文档文件。
+> 项目级顶层文档 10 个 + 模块级 20 目录（含 004/005/008 需求级 4 文件：spec/plan/tasks/test-cases）= 50 个文档文件。
 
 ---
 
@@ -103,6 +103,21 @@
 | 模块规格 · hub-service | [105-service-sync-workspace/spec.md](./105-service-sync-workspace/spec.md) / [plan.md](./105-service-sync-workspace/plan.md) | 路由/内存态机/第一道白名单 |
 | 模块规格 · hub-console | [201-console-sync-workspace/spec.md](./201-console-sync-workspace/spec.md) / [plan.md](./201-console-sync-workspace/plan.md) | 懒加载真实目录树/查看器/轮询 |
 | 模块规格 · sync-daemon | [401-sync-daemon-sync-workspace/spec.md](./401-sync-daemon-sync-workspace/spec.md) / [plan.md](./401-sync-daemon-sync-workspace/plan.md) | fsAllowedDirs 终判/fs-bridge/事件分支 |
+
+### 008 — 执行中会话实时同步（realtime-status）
+
+> 跨工程需求：sync-plugin-* 探测执行中会话 → sync-daemon 3 秒推送状态+增量 → hub-service 状态落库 → hub-console 3 秒轮询与实时视图（固定「执行中」树节点/标题图标/状态标签/刷新按钮/消息折叠/Ctrl+Enter 发送）。设计源头本目录 spec/plan。
+
+| 文档 | 链接 | 说明 |
+|------|------|------|
+| 功能规格 | [008-realtime-status/spec.md](./008-realtime-status/spec.md) | 跨工程总纲与功能需求 |
+| 技术方案 | [008-realtime-status/plan.md](./008-realtime-status/plan.md) | 协议设计与各层实现方案 |
+| 任务清单 | [008-realtime-status/tasks.md](./008-realtime-status/tasks.md) | T001–T034 依赖有序任务 |
+| 测试用例 | [008-realtime-status/test-cases.md](./008-realtime-status/test-cases.md) | 单测/API/UI/真机 E2E |
+| 模块规格 · hub-service | [108-service-realtime/spec.md](./108-service-realtime/spec.md) / [plan.md](./108-service-realtime/plan.md) | realtime 端点/running 查询/transcript since |
+| 模块规格 · hub-console | [208-console-realtime/spec.md](./208-console-realtime/spec.md) / [plan.md](./208-console-realtime/plan.md) | 轮询 composable/树节点/正文增强 |
+| 模块规格 · sync-daemon | [408-daemon-realtime/spec.md](./408-daemon-realtime/spec.md) / [plan.md](./408-daemon-realtime/plan.md) | RealtimeLoop/暂停恢复/终态推送 |
+| 模块规格 · sync-plugin-* | [506-plugin-session-state/spec.md](./506-plugin-session-state/spec.md) / [plan.md](./506-plugin-session-state/plan.md) | 五插件执行中探测（pi 探针池/opencode active/dsh running/pi-web） |
 
 ---
 
