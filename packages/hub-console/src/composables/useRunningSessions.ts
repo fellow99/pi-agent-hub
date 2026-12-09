@@ -20,6 +20,8 @@ import {
  */
 /** liveEntries 每会话软上限：超出丢弃最老（plan.md §4 风险）。 */
 const LIVE_CAP = 500;
+/** 暂停后的看门狗周期（intervalMs × 10，派生自协议常量）：发现执行中会话即恢复快轮询。 */
+const WATCHDOG_MS = REALTIME_LIMITS.intervalMs * 10;
 
 const items = ref<RunningSessionSummary[]>([]);
 const paused = ref(false);
@@ -31,18 +33,40 @@ const liveEntries = new Map<string, TranscriptItem[]>();
 const lastSeen = new Map<string, number | null>();
 
 let timer: ReturnType<typeof setInterval> | undefined;
+let watchdog: ReturnType<typeof setInterval> | undefined;
 let inFlight = false;
 let controller: AbortController | null = null;
 
 function start(): void {
   if (timer !== undefined) return;
+  if (watchdog) {
+    clearInterval(watchdog);
+    watchdog = undefined;
+  }
   timer = setInterval(() => void tick(), REALTIME_LIMITS.intervalMs);
 }
 
+/** 暂停：清快轮询，起看门狗——执行中会话再次出现时自动恢复（FR-208-001）。 */
 function stop(): void {
   if (timer !== undefined) {
     clearInterval(timer);
     timer = undefined;
+  }
+  paused.value = true;
+  if (watchdog === undefined) {
+    watchdog = setInterval(() => void tick(), WATCHDOG_MS);
+  }
+}
+
+/** 卸载/登出：清全部定时器（不起看门狗）。 */
+function shutdown(): void {
+  if (timer !== undefined) {
+    clearInterval(timer);
+    timer = undefined;
+  }
+  if (watchdog !== undefined) {
+    clearInterval(watchdog);
+    watchdog = undefined;
   }
   paused.value = true;
 }
@@ -101,11 +125,14 @@ export function useRunningSessions(): {
   liveEntries: typeof liveEntries;
   liveVersion: typeof liveVersion;
   refresh: () => Promise<void>;
+  shutdown: () => void;
 } {
-  return { items, paused, liveEntries, liveVersion, refresh: () => tick() };
+  return { items, paused, liveEntries, liveVersion, refresh: () => tick(), shutdown };
 }
 
 // FR-208-001：首次即拉（模块加载即发起首轮 tick）。
 void tick();
-// FR-208-004：卸载/登出（页面跳转）清理定时器，避免泄漏（无 window 环境单测跳注册）。
-if (typeof window !== "undefined") window.addEventListener("beforeunload", stop);
+// FR-208-004：卸载/登出（页面跳转）清理全部定时器，避免泄漏（无 window 环境单测跳注册）。
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", shutdown);
+}

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CanonicalEntry, RealtimeSessionItem, SyncRequest } from "@pi-agent-hub/protocol";
 import { SessionStore, validateRealtimeBatch } from "../session-store.js";
+import { sessionListSql } from "../session-sql.js";
 import type { SessionRow, Store } from "../db.js";
 
 /**
@@ -201,5 +202,19 @@ describe("008 实时推送存储层", () => {
     db.upsertSession({ ...row, title: "realtime updated", updated_at: T0 + 20 }, "idle");
     expect(db.getSession(row.id)?.state).toBe("idle");
     expect(db.getSession(row.id)?.title).toBe("realtime updated");
+  });
+});
+
+describe("sessionListSql（C1 修复：生产 SQL 必须真正按 state 过滤）", () => {
+  it("缺省排除 deleted", () => {
+    const sql = sessionListSql();
+    expect(sql).toContain("state != 'deleted'");
+    expect(sql).not.toContain("AND state = ?");
+  });
+
+  it("state 提供时条件过滤且值走参数绑定", () => {
+    const sql = sessionListSql("active");
+    expect(sql).toContain("AND state = ?");
+    expect(sql).not.toMatch(/AND state = 'active'/); // 不拼字面量，防注入
   });
 });

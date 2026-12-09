@@ -23,5 +23,8 @@ runPluginServer({
   import_session: (params) => plugin.importSession(params as unknown as ImportRequest),
   export_native: (params) => plugin.exportNative(params as unknown as ExportNativeRequest),
   ping: () => ({ pong: true, uptimeMs: Math.round(process.uptime() * 1000) }),
-  shutdown: () => ({}),
+  shutdown: () => {
+    plugin.dispose();
+    return {};
+  },
 });

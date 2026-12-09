@@ -39,6 +39,9 @@ interface OpencodeCliOptions {
 // opencode v2 SessionMessage.type 中作为对话内容外显的类型
 const MESSAGE_TYPES = new Set(["user", "assistant", "system", "synthetic"]);
 
+/** M6：已知限制 warn 节流时间戳（避免每 3 秒一轮 tick 重复刷屏）。 */
+let lastCliLimitWarn = 0;
+
 export class OpencodeCliPlugin {
   private options: OpencodeCliOptions = {};
   private instance: PluginInstance | undefined;
@@ -246,7 +249,11 @@ export class OpencodeCliPlugin {
    *  返回空数组 + warn 日志：daemon 实时循环据此把该主机视为无 active 会话，
    *  终态推送由 daemon 侧历史 active 项生成；不抛出，避免拖垮 daemon tick。 */
   async listRunningSessions(): Promise<{ sessions: never[] }> {
-    console.warn("opencode-cli: no resident server; running-state detection unsupported (known limitation)");
+    const now = Date.now();
+    if (now - lastCliLimitWarn > 60_000) {
+      lastCliLimitWarn = now;
+      console.warn("opencode-cli: no resident server; running-state detection unsupported (known limitation)");
+    }
     return { sessions: [] };
   }
 

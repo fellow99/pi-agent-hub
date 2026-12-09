@@ -355,7 +355,7 @@ export class DshPlugin {
     return { sessions };
   }
 
-  /** 007：空闲检查（默认视为空闲；session/active 状态读取 ⬜ 待接）。 */
+  /** 007：空闲检查（CLI 形态无可查状态，默认空闲；008 执行中探测见 listRunningSessions）。 */
   async checkIdle(params: Record<string, unknown>): Promise<{ idle: boolean }> {
     void params;
     return { idle: true };

@@ -80,6 +80,22 @@ describe("useRunningSessions", () => {
     expect(mocks.running).toHaveBeenCalledTimes(1); // 不再发起请求
   });
 
+  it("暂停后看门狗发现执行中会话 → 自动恢复快轮询（I2/FR-208-001）", async () => {
+    mocks.running.mockResolvedValueOnce({ items: [], nextCursor: null });
+    const mod = await loadModule();
+    const { paused } = mod.useRunningSessions();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(paused.value).toBe(true);
+
+    mocks.running.mockResolvedValue({ items: [session()], nextCursor: null });
+    await vi.advanceTimersByTimeAsync(30_000); // 看门狗周期
+    expect(mocks.running).toHaveBeenCalledTimes(2);
+    expect(paused.value).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(3_000); // 回到 3 秒节奏
+    expect(mocks.running).toHaveBeenCalledTimes(3);
+  });
+
   it("水位前进时以 since=<旧 lastTimestamp> 拉增量并缓存（首次出现不拉）", async () => {
     mocks.running
       .mockResolvedValueOnce({ items: [session()], nextCursor: null })

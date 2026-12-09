@@ -38,6 +38,8 @@ type RunningSessionsResult = RunningSessionItem[] | { sessions?: RunningSessionI
  */
 export class RealtimeLoop {
   private timer?: ReturnType<typeof setInterval>;
+  /** 暂停后的低频看门狗（周期 = intervalMs × 10，派生自协议常量）：发现 active 即重建快循环（C2/FR-408-008）。 */
+  private watchdog?: ReturnType<typeof setInterval>;
   /** tick 互斥：上一轮未结束则跳过本轮（FR-408-003）。 */
   private ticking = false;
   /** 上一轮探测到 active 会话：用于空轮时推 idle 终态而非空请求（FR-408-007）。 */
@@ -57,13 +59,50 @@ export class RealtimeLoop {
   /** 启动 3s 循环；已有 interval 时直接返回（幂等，FR-408-008 恢复即调它）。 */
   start(): void {
     if (this.timer) return;
+    this.disarmWatchdog();
     this.timer = setInterval(() => void this.tick(), REALTIME_LIMITS.intervalMs);
   }
 
-  /** 清 interval，不等在途 tick（FR-408-003）。 */
+  /** 自停（空轮后）：清快循环并武装看门狗，等再次出现 active 时自动恢复（FR-408-008）。 */
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+    this.armWatchdog();
+  }
+
+  /** 停机（daemon stop）：清快循环与看门狗，不等在途 tick。 */
+  dispose(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.disarmWatchdog();
+  }
+
+  private armWatchdog(): void {
+    if (this.watchdog) return;
+    this.watchdog = setInterval(() => void this.watchdogTick(), WATCHDOG_MS);
+  }
+
+  private disarmWatchdog(): void {
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.watchdog = undefined;
+  }
+
+  /** C2：看门狗轮询——发现 active 会话即武装快循环（FR-408-008 生产接线）。 */
+  private async watchdogTick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      if (this.deps.isPaused()) return;
+      const items = await this.collectActive();
+      if (items.length > 0) {
+        this.disarmWatchdog();
+        this.start();
+      }
+    } catch (error) {
+      await this.deps.log.warn("realtime watchdog tick failed", { error: String(error) });
+    } finally {
+      this.ticking = false;
+    }
   }
 
   /** --once 模式：同步跑一轮后随 daemon 退出（不启动 interval）。 */
@@ -234,6 +273,9 @@ export class RealtimeLoop {
 function sessionKey(agentId: string, nativeId: string): string {
   return `${agentId}:${nativeId}`;
 }
+
+/** C2 修复：暂停期间看门狗周期（intervalMs × 10，派生自 REALTIME_LIMITS）。 */
+const WATCHDOG_MS = REALTIME_LIMITS.intervalMs * 10;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

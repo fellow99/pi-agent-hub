@@ -633,6 +633,11 @@ export function createApp(options: AppOptions): express.Express {
         res.status(400).json({ error: { code: "invalid_request", message: "since must be a number" } });
         return;
       }
+      // M1：epoch 毫秒整数契约（非整数/负数拒绝，避免 "1e3"/"-5" 静默通过）
+      if (!Number.isInteger(since) || since < 0) {
+        res.status(400).json({ error: { code: "invalid_request", message: "since must be a non-negative integer (epoch ms)" } });
+        return;
+      }
     }
     const result = await sessions.transcript(req.params.id, tail, before, since);
     if (result.unavailable) {

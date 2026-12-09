@@ -5,6 +5,7 @@ import type {
   CanonicalEntry,
   FileContentResponse,
   RealtimeSessionItem,
+  RealtimeSessionResult,
   SessionFilesResponse,
   SessionMeta,
   SubagentSummary,
@@ -55,17 +56,10 @@ export interface SessionSummary {
   state: string;
 }
 
-/** 008：实时推送单项回执（成功项不含 error；entries 失败时携带）。 */
-export interface RealtimePushResult {
-  hubSessionId: string;
-  state: "active" | "idle";
-  merged: number;
-  skipped: number;
-  lastTimestamp: number;
-  lastEntryId: string;
-  entryCount: number;
+/** 008：实时推送单项回执（成功项不含 error；entries 失败时携带；hub 本地扩展协议类型）。 */
+export type RealtimePushResult = RealtimeSessionResult & {
   error?: { code: string; message: string };
-}
+};
 
 /** 008：POST /api/v1/sessions/realtime 批量校验结果（空数组合法：无执行中会话的终态推送信号）。 */
 export type RealtimeBatchValidation =

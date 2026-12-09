@@ -95,6 +95,8 @@ describe("PiStateProbePool", () => {
     expect(mockedSpawn).toHaveBeenCalledTimes(1); // 池内复用，不重复 spawn
     expect(pool.has("/tmp/s.jsonl")).toBe(true);
     pool.dispose("/tmp/s.jsonl");
+    // 两步回收：1s 后强制 kill
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
     expect(child.kill).toHaveBeenCalled();
     expect(pool.has("/tmp/s.jsonl")).toBe(false);
   });
@@ -196,5 +198,32 @@ describe("read_session delta 尾部窗口短路", () => {
     expect(chunk.mode).toBe("delta");
     expect(chunk.entries ?? []).toHaveLength(1);
     expect(chunk.entries?.[0]).toMatchObject({ id: "e2" });
+  });
+
+  it("分支续写（lastEntryId 后继 parentId 断链）→ 回退全量路径，行为与改动前一致（I1）", async () => {
+    const { agentDir, sessionsDir } = await makeSessionsDir();
+    const base = new Date(Date.now() - 60_000).toISOString();
+    // e0 为旧父节点；e1 为已知 leaf；b1 挂在 e0（分支续写）且 ts > since
+    await writeSessionFile(
+      sessionsDir,
+      "s.jsonl",
+      [
+        { type: "message", id: "e0", parentId: null, timestamp: base, message: { role: "user", content: "old" } },
+        { type: "message", id: "e1", parentId: "e0", timestamp: new Date(Date.now() - 59_000).toISOString(), message: { role: "user", content: "leaf" } },
+      ],
+    );
+    const newer = new Date().toISOString();
+    await writeFile(
+      join(sessionsDir, "--proj--", "s.jsonl"),
+      JSON.stringify({ type: "message", id: "b1", parentId: "e0", timestamp: newer, message: { role: "assistant", content: "branch" } }) + "\n",
+      { flag: "a" },
+    );
+    const plugin = wirePlugin(new PiPlugin(), agentDir);
+    const since = Date.now() - 30_000;
+    const chunk = await plugin.readSession({ nativeId: "id-s.jsonl", since, lastEntryId: "e1" });
+    // 快路径断链检测应回退全量路径：全量路径对分支续写置 mode=full 并线性化（改动前既有语义）。
+    expect(chunk.mode).toBe("full");
+    expect(chunk.entries ?? []).toHaveLength(1);
+    expect(chunk.entries?.[0]).toMatchObject({ id: "b1" });
   });
 });

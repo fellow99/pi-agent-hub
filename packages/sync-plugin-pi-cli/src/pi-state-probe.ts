@@ -70,15 +70,15 @@ export class PiStateProbePool {
     return this.probes.has(sessionPath);
   }
 
-  /** 主动回收单个探针（连续非 active 达到阈值时调用）。 */
+  /** 主动回收单个探针（连续非 active 达到阈值时调用）；两步回收避免孤儿进程。 */
   dispose(sessionPath: string): void {
     const probe = this.probes.get(sessionPath);
     if (!probe) return;
     this.remove(sessionPath);
-    probe.rl.close();
-    probe.child.kill();
+    this.killQuietly(probe);
   }
 
+  /** 插件停机钩子：回收全部探针（main.ts shutdown 接线，I3）。 */
   disposeAll(): void {
     for (const path of [...this.probes.keys()]) this.dispose(path);
   }
@@ -165,5 +165,14 @@ export class PiStateProbePool {
 
   private remove(sessionPath: string): void {
     if (this.probes.get(sessionPath)) this.probes.delete(sessionPath);
+  }
+
+  /** 两步回收（同 pi-rpc finish 范式）：先 stdin.end() 让子进程自然退出，1s 后强制 kill。 */
+  private killQuietly(probe: Probe): void {
+    probe.rl.close();
+    try { probe.child.stdin.end(); } catch { /* 已关闭 */ }
+    setTimeout(() => {
+      try { probe.child.kill(); } catch { /* 已退出 */ }
+    }, 1_000);
   }
 }

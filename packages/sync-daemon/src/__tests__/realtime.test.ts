@@ -102,6 +102,31 @@ describe("RealtimeLoop", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("空轮暂停后，看门狗在 10×interval 发现 active → 自动恢复 3s 快循环（C2/FR-408-008）", async () => {
+    let active = false;
+    const runtime = makeRuntime("a_pi");
+    runtime.client.request.mockImplementation(async (method: string) => {
+      if (method === "list_running_sessions") return active ? [{ nativeId: "n1", state: "active", updatedAt: 99 }] : [];
+      throw new Error(`unexpected method ${method}`);
+    });
+    const { hub, calls } = makeHub();
+    const loop = makeLoop({ runtimes: [runtime], hub });
+
+    loop.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(calls).toHaveLength(1); // 空请求
+
+    active = true;
+    await vi.advanceTimersByTimeAsync(30_000); // 看门狗周期：发现 active → 恢复快循环
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].sessions).toEqual([{ agentId: "a_pi", nativeId: "n1", state: "active", updatedAt: 99 }]);
+
+    // 恢复后回到 3 秒节奏（而非看门狗节奏）
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(calls).toHaveLength(3);
+  });
+
   it("active 会话 → 推送 state:active；无水位时不带 entries（TC-011 前半）", async () => {
     const runtime = makeRuntime("a_pi");
     runtime.client.request.mockImplementation(async (method: string) => {

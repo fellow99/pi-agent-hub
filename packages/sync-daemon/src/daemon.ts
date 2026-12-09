@@ -134,7 +134,7 @@ export class Daemon {
     this.stopping = true;
     this.abort.abort();
     // 先清实时 interval，不等在途 tick（FR-408-003）。
-    this.realtime?.stop();
+    this.realtime?.dispose();
     this.control?.close();
     await this.manager.stop();
   }

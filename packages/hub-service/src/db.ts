@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { sessionListSql } from "./session-sql.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -144,7 +145,11 @@ export class Store {
    * 缺省保持既有行为（排除 deleted，按 updated_at 倒序）。
    */
   listSessions(state?: string): SessionRow[] {
-    return this.db.prepare("SELECT * FROM sessions WHERE state != 'deleted' ORDER BY updated_at DESC").all() as unknown as SessionRow[];
+    const sql = sessionListSql(state);
+    const rows = state === undefined
+      ? this.db.prepare(sql).all()
+      : this.db.prepare(sql).all(state);
+    return rows as unknown as SessionRow[];
   }
 
   upsertAgent(row: AgentRow): void {

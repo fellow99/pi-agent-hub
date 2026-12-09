@@ -344,43 +344,53 @@ export class PiPlugin {
       const title = this.cachedTitle(file) ?? lastSessionInfoName(headLines);
 
       const found: CanonicalEntry[] = [];
+      /** lastEntryId 在当前窗口内的位置（-1 未见）。 */
+      let leafIndex = -1;
+      /** leaf 之后的条目（文件序，全纳入——对齐全量路径的 index > lastIndex 规则）。 */
+      const postLeaf: CanonicalEntry[] = [];
       let window = Math.min(info.size, TAIL_BYTES);
+      let lines: string[] = [];
       for (;;) {
         const start = Math.max(0, info.size - window);
         const tail = Buffer.alloc(window);
         await handle.read(tail, 0, window, start);
-        const lines = splitLines(tail.toString("utf8"), start > 0 ? "first" : "none");
-        let sawEntry = false;
-        for (let index = lines.length - 1; index >= 0; index -= 1) {
+        lines = splitLines(tail.toString("utf8"), start > 0 ? "first" : "none");
+        // 第一遍（正向）：定位 leaf 并做断链检测；leaf 之后的条目全收集。
+        for (let index = 0; index < lines.length; index += 1) {
           const value = parseLine(lines[index] ?? "");
           if (!isSessionEntry(value) || !isRecord(value)) continue;
-          sawEntry = true;
-          const entry = value as CanonicalEntry;
-          const ms = timestampMs(entry);
-          if (ms === undefined) continue;
-          if (ms > since) found.push(entry);
-          if (lastEntryId && entry.id === lastEntryId) {
-            // 断链检测：lastEntryId 下一条的 parentId 不同且 ts > since → 分支续写，回退全量
-            const nextLine = lines[index - 1];
-            if (nextLine !== undefined) {
-              const next = parseLine(nextLine);
-              if (isSessionEntry(next) && isRecord(next)) {
-                const nextEntry = next as CanonicalEntry;
-                const nextMs = timestampMs(nextEntry);
-                if (nextMs !== undefined && nextMs > since && nextEntry.parentId !== entry.id) {
-                  return undefined;
-                }
+          if (lastEntryId && value.id === lastEntryId) {
+            // leaf 位于窗口首行且窗口截断：其文件序后继在窗外无法判定 → 回退全量
+            if (start > 0 && index === 0) return undefined;
+            leafIndex = index;
+            // 断链检测：文件序后继 parentId 不同且 ts > since → 分支续写，回退全量
+            const next = parseLine(lines[index + 1] ?? "");
+            if (isSessionEntry(next) && isRecord(next)) {
+              const nextEntry = next as CanonicalEntry;
+              const nextMs = timestampMs(nextEntry);
+              if (nextMs !== undefined && nextMs > since && nextEntry.parentId !== value.id) {
+                return undefined;
               }
             }
+            continue;
           }
+          if (leafIndex >= 0) postLeaf.push(value as CanonicalEntry);
         }
-        if (!sawEntry && start === 0) break;
-        if (sawEntry) break;
-        if (start === 0) break;
+        if (leafIndex >= 0 || start === 0) break;
         window = Math.min(info.size, window * TAIL_GROWTH);
       }
+      // 第二遍（反向）：leaf 之前的增量条目（ts > since），收集后恢复文件序。
+      const preNew: CanonicalEntry[] = [];
+      for (let index = leafIndex >= 0 ? leafIndex - 1 : lines.length - 1; index >= 0; index -= 1) {
+        const value = parseLine(lines[index] ?? "");
+        if (!isSessionEntry(value) || !isRecord(value)) continue;
+        const ms = timestampMs(value);
+        if (ms !== undefined && ms > since) preNew.push(value as CanonicalEntry);
+      }
+      preNew.reverse();
+      found.push(...preNew, ...postLeaf);
 
-      found.reverse(); // 倒序扫描 → 恢复追加顺序
+      // found 已按文件序组装（preNew 反转后 + postLeaf）。
       const lastTs = found.length > 0 ? timestampMs(found[found.length - 1]!) : undefined;
       return {
         mode: "delta",
@@ -397,6 +407,11 @@ export class PiPlugin {
     } finally {
       await handle.close();
     }
+  }
+
+  /** 008：插件停机钩子（main.ts shutdown 接线）——回收全部探针子进程（I3）。 */
+  dispose(): void {
+    this.probePool.disposeAll();
   }
 
   private titleOf(entries: readonly CanonicalEntry[]): string | undefined {
