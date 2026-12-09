@@ -7,6 +7,8 @@ import type {
   ManifestRequest,
   ManifestResponse,
   ModelInfoResult,
+  RealtimeRequest,
+  RealtimeResponse,
   SyncDaemonConfig,
   SyncRequest,
   SyncResponse,
@@ -24,6 +26,8 @@ const REQUEST_TIMEOUT_MS = 60_000;
 const SYNC_TIMEOUT_MS = 2 * 60_000;
 /** upload PUT / 图片下载。 */
 const TRANSFER_TIMEOUT_MS = 10 * 60_000;
+/** 008 实时批量推送（每 3s 一轮，只带状态或小增量）。 */
+const REALTIME_TIMEOUT_MS = 30_000;
 
 export class HubClient {
   private readonly base: string;
@@ -44,6 +48,11 @@ export class HubClient {
       `/api/v1/sync/sessions/${encodeURIComponent(hubSessionId)}`,
       { method: "POST", body, timeoutMs: SYNC_TIMEOUT_MS },
     );
+  }
+
+  /** 008：批量实时推送（状态 + 可选 delta entries，3s 一轮）。 */
+  async realtime(body: RealtimeRequest): Promise<RealtimeResponse> {
+    return this.request("/api/v1/sessions/realtime", { method: "POST", body, timeoutMs: REALTIME_TIMEOUT_MS });
   }
 
   async createUpload(body: {
@@ -148,6 +157,10 @@ export class HubClient {
     const parsed: unknown = text ? JSON.parse(text) : {};
     if (!response.ok) {
       throw new Error(`hub ${response.status} ${path}: ${text.slice(0, 300)}`);
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) {
+      throw new Error(`hub ${path}: unexpected content-type ${contentType || "<none>"}`);
     }
     return parsed as T;
   }

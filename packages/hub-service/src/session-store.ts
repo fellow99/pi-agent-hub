@@ -4,12 +4,14 @@ import { dirname, join } from "node:path";
 import type {
   CanonicalEntry,
   FileContentResponse,
+  RealtimeSessionItem,
   SessionFilesResponse,
   SessionMeta,
   SubagentSummary,
   SubagentTranscriptResponse,
   SyncRequest,
 } from "@pi-agent-hub/protocol";
+import { REALTIME_LIMITS } from "@pi-agent-hub/protocol";
 import { encodeSessionDir, readSessionFile, serializeSession, sessionFileName, timestampMs, validateEntries } from "@pi-agent-hub/pi-session";
 import type { SessionRow, Store } from "./db.js";
 import {
@@ -51,6 +53,61 @@ export interface SessionSummary {
   entryCount: number;
   bytes: number;
   state: string;
+}
+
+/** 008：实时推送单项回执（成功项不含 error；entries 失败时携带）。 */
+export interface RealtimePushResult {
+  hubSessionId: string;
+  state: "active" | "idle";
+  merged: number;
+  skipped: number;
+  lastTimestamp: number;
+  lastEntryId: string;
+  entryCount: number;
+  error?: { code: string; message: string };
+}
+
+/** 008：POST /api/v1/sessions/realtime 批量校验结果（空数组合法：无执行中会话的终态推送信号）。 */
+export type RealtimeBatchValidation =
+  | { ok: true; sessions: RealtimeSessionItem[] }
+  | { ok: false; error: { code: "invalid_request" | "too_many_sessions"; message: string } };
+
+/**
+ * 008 FR-108-006：批量推送校验——结构非法 400 invalid_request；超过
+ * REALTIME_LIMITS.maxSessionsPerPush 422 too_many_sessions。导出便于单测（路由内联调用）。
+ */
+export function validateRealtimeBatch(raw: unknown): RealtimeBatchValidation {
+  if (!isRecord(raw) || !Array.isArray(raw.sessions)) {
+    return { ok: false, error: { code: "invalid_request", message: "sessions must be an array" } };
+  }
+  if (raw.sessions.length > REALTIME_LIMITS.maxSessionsPerPush) {
+    return { ok: false, error: { code: "too_many_sessions", message: `at most ${REALTIME_LIMITS.maxSessionsPerPush} sessions per push` } };
+  }
+  const sessions: RealtimeSessionItem[] = [];
+  for (const item of raw.sessions) {
+    if (
+      !isRecord(item)
+      || typeof item.agentId !== "string" || item.agentId.length === 0
+      || typeof item.nativeId !== "string" || item.nativeId.length === 0
+      || typeof item.updatedAt !== "number" || !Number.isFinite(item.updatedAt)
+      || (item.state !== "active" && item.state !== "idle")
+    ) {
+      return { ok: false, error: { code: "invalid_request", message: "each session requires agentId/nativeId/state/updatedAt" } };
+    }
+    sessions.push({
+      agentId: item.agentId,
+      nativeId: item.nativeId,
+      state: item.state === "active" ? "active" : "idle",
+      updatedAt: item.updatedAt,
+      ...(typeof item.title === "string" ? { title: item.title } : {}),
+      ...(typeof item.cwd === "string" ? { cwd: item.cwd } : {}),
+      // entries 深层结构由 sync() delta 合并时校验（时间戳/去重），此处仅要求数组。
+      ...(Array.isArray(item.entries) ? { entries: item.entries as CanonicalEntry[] } : {}),
+      ...(typeof item.since === "number" ? { since: item.since } : {}),
+      ...(item.truncated === true ? { truncated: true } : {}),
+    });
+  }
+  return { ok: true, sessions };
 }
 
 export class SessionStore {
@@ -128,6 +185,75 @@ export class SessionStore {
       bytes: row.bytes,
       state: row.state,
     };
+  }
+
+  /**
+   * 008 实时推送单项回执：成功项为 RealtimeSessionResult；entries 合并失败时项内
+   * 携带 error（state 仍按推送项写入——FR-108 plan §3.4：单项失败不整批回滚）。
+   */
+  async syncFromRealtimeItem(item: RealtimeSessionItem, hostId: string): Promise<RealtimePushResult> {
+    const hubSessionId = this.hubSessionId(hostId, item.agentId, item.nativeId);
+    const existing = this.store.getByNative(item.agentId, item.nativeId);
+    // 水位不回退：updated_at 取 max(现有, 推送 updatedAt)（FR-108-003）。
+    const updatedAt = Math.max(existing?.updated_at ?? 0, item.updatedAt);
+    let base: SessionRow;
+    if (existing) {
+      // 标题/目录仅在推送项携带字符串时更新；state 由实时端点驱动。
+      base = {
+        ...existing,
+        title: item.title ?? existing.title,
+        cwd: typeof item.cwd === "string" && item.cwd.length > 0 ? item.cwd : existing.cwd,
+        updated_at: updatedAt,
+        state: item.state,
+      };
+      this.store.upsertSession(base, item.state);
+    } else {
+      base = {
+        id: hubSessionId, host_id: hostId, agent_id: item.agentId, native_id: item.nativeId,
+        native_path: null, cwd: item.cwd ?? "", title: item.title ?? null,
+        // 建行语义同 manifest new：created_at 取推送 updatedAt；行已知 updatedAt，不沿用 0 占位。
+        created_at: item.updatedAt, updated_at: updatedAt, last_timestamp: null, last_entry_id: null,
+        entry_count: 0, bytes: 0, state: item.state, imported_from: null,
+      };
+      this.store.upsertSession(base);
+    }
+
+    if (item.entries === undefined) {
+      return {
+        hubSessionId, state: item.state, merged: 0, skipped: 0,
+        lastTimestamp: base.last_timestamp ?? 0,
+        lastEntryId: base.last_entry_id ?? "",
+        entryCount: base.entry_count,
+      };
+    }
+
+    try {
+      // delta 合并完全复用 sync()：entryId 去重追加 + 合并后水位重算（FR-108-004）。
+      const result = await this.sync(base, {
+        agentId: item.agentId,
+        nativeId: item.nativeId,
+        mode: "delta",
+        since: item.since,
+        session: { cwd: base.cwd, createdAt: base.created_at, updatedAt: item.updatedAt, state: item.state },
+        entries: item.entries,
+      });
+      // sync() 以推送 updatedAt 落 updated_at；回退到 max 水位防时间回退。
+      const fresh = this.store.getSession(hubSessionId);
+      if (fresh && fresh.updated_at < updatedAt) {
+        this.store.upsertSession({ ...fresh, updated_at: updatedAt });
+      }
+      return { hubSessionId, state: item.state, ...result };
+    } catch (error) {
+      // entries 校验失败不落盘，仅记该项 error；state 已由上方 upsert 写入。
+      const code = error instanceof SyncAttachmentError ? error.code : "invalid_entry";
+      return {
+        hubSessionId, state: item.state, merged: 0, skipped: 0,
+        lastTimestamp: base.last_timestamp ?? 0,
+        lastEntryId: base.last_entry_id ?? "",
+        entryCount: base.entry_count,
+        error: { code, message: error instanceof Error ? error.message : String(error) },
+      };
+    }
   }
 
   async sync(row: SessionRow, request: SyncRequest): Promise<{ merged: number; skipped: number; lastTimestamp: number; lastEntryId: string; entryCount: number }> {
@@ -263,14 +389,19 @@ export class SessionStore {
     return join(this.dataDir, "agent", "sessions", encodeSessionDir(meta.cwd), sessionFileName(now, row.id));
   }
 
-  async transcript(id: string, tail: number, before?: number): Promise<{ items: unknown[]; hasMore: boolean; oldestSeq: number; newestSeq: number; lastTimestamp: number | null; unavailable: boolean }> {
+  /**
+   * 008 FR-108-009/010：transcript 增量读取。since（epoch 毫秒，排他）先作用于全集，
+   * 再与 before 过滤、tail 分页——过滤后 seq 仍取全量序号，oldestSeq 为过滤后最小 seq。
+   */
+  async transcript(id: string, tail: number, before?: number, since?: number): Promise<{ items: unknown[]; hasMore: boolean; oldestSeq: number; newestSeq: number; lastTimestamp: number | null; unavailable: boolean }> {
     const row = this.store.getSession(id);
     if (!row?.native_path) return { items: [], hasMore: false, oldestSeq: 0, newestSeq: 0, lastTimestamp: null, unavailable: false };
     // 镜像文件缺失（如宿主会话目录被清理/未重同步）时返回 unavailable，由路由映射为 404，避免 500
     const parsed = await readSessionFile(row.native_path).catch(() => null);
     if (!parsed) return { items: [], hasMore: false, oldestSeq: 0, newestSeq: 0, lastTimestamp: row.last_timestamp, unavailable: true };
     const items = parsed.entries.map((entry, index) => toTranscriptItem(entry, index + 1));
-    const filtered = before ? items.filter((item) => item.seq < before) : items;
+    const sinceFiltered = since !== undefined ? items.filter((item) => item.ts > since) : items;
+    const filtered = before ? sinceFiltered.filter((item) => item.seq < before) : sinceFiltered;
     const sliced = filtered.slice(-tail);
     return {
       items: sliced,

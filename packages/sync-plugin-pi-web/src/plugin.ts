@@ -14,6 +14,7 @@ import type {
   PluginInitializeParams,
   PluginInitializeResult,
   PluginInstance,
+  RunningSessionItem,
   SessionChunk,
 } from "@pi-agent-hub/protocol";
 import { PluginError, ensureDir, expandHome, sha256File } from "@pi-agent-hub/sync-plugin-sdk";
@@ -47,7 +48,8 @@ export class PiWebPlugin {
     readStrategy: ["api", "storage"],
     deliveryStrategy: ["api"],
     largeReadMode: "temp-file",
-    watch: false,
+    // 008-realtime-status：支持 list_running_sessions 实时探测执行中会话。
+    watch: true,
   };
 
   async initialize(params: PluginInitializeParams): Promise<PluginInitializeResult> {
@@ -309,7 +311,96 @@ export class PiWebPlugin {
     return { mode, since, entries: output, meta };
   }
 
-  /** 007：空闲检查（pi-web 会话运行态读取 ⬜ 待接 /api/sessions active 字段；默认视为空闲）。 */
+  /** 008-realtime-status：执行中会话探测（pi-web GET /api/sessions，active 字段判定，FR-506-008）。
+   *  ⬜ 以真机响应校准：会话列表接口的字段名（id/sessionId、active/running、
+   *  cwd/title/updatedAt）未在真机取证，此处按多候选字段防御解析，HTTP 失败、
+   *  响应形状不符或 active 信号缺失时一律 warn + 空数组，绝不抛出（spec §3）。
+   *  active/running 之外不重复携带字段；updatedAt/cwd/title 优先取 API 回传，
+   *  缺失时回退磁盘轻量查找（lightSessionMeta，仅 stat，不全量解析），
+   *  再缺则以 Date.now() 兜底。 */
+  async listRunningSessions(): Promise<{ sessions: RunningSessionItem[] }> {
+    const base = this.serverBase();
+    if (!base) {
+      console.warn("[sync-plugin-pi-web] list_running_sessions skipped: options.server not configured");
+      return { sessions: [] };
+    }
+    let items: Record<string, unknown>[] | undefined;
+    try {
+      const response = await timeoutFetch(`${base}/api/sessions`, { headers: this.authHeaders() }, 15_000);
+      if (!response.ok) {
+        console.warn(`[sync-plugin-pi-web] GET /api/sessions failed: HTTP ${response.status}`);
+        return { sessions: [] };
+      }
+      const data: unknown = await response.json().catch(() => null);
+      items = parseSessionsList(data)?.items;
+      if (!items) {
+        console.warn("[sync-plugin-pi-web] GET /api/sessions: unexpected response shape");
+        return { sessions: [] };
+      }
+      if (!items.some((item) => item.active === true || item.running === true)) {
+        console.warn("[sync-plugin-pi-web] GET /api/sessions: active/running 字段缺失（⬜ 以真机响应校准）");
+        return { sessions: [] };
+      }
+    } catch (error) {
+      console.warn(`[sync-plugin-pi-web] list_running_sessions failed: ${String(error)}`);
+      return { sessions: [] };
+    }
+    const sessions: RunningSessionItem[] = [];
+    for (const item of items) {
+      if (item.active !== true && item.running !== true) continue;
+      const nativeId = typeof item.id === "string" ? item.id
+        : typeof item.sessionId === "string" ? item.sessionId
+        : (typeof item.session === "string" ? item.session : undefined);
+      if (!nativeId) continue;
+      const meta = await this.lightSessionMeta(nativeId);
+      const updatedAt = epochMsOrIso(item.updatedAt) ?? meta?.updatedAt ?? Date.now();
+      const session: RunningSessionItem = {
+        nativeId,
+        state: "active",
+        updatedAt,
+      };
+      const cwd = typeof item.cwd === "string" ? item.cwd : undefined;
+      if (cwd) session.cwd = cwd;
+      const title = typeof item.title === "string" ? item.title : (typeof item.name === "string" ? item.name : undefined);
+      if (title) session.title = title;
+      sessions.push(session);
+    }
+    return { sessions };
+  }
+
+  /** 008：会话元数据磁盘兜底——仅 stat（按文件名匹配 nativeId），不全量解析，
+   *  供 API 未回传 updatedAt/cwd 时使用（⬜ nativeId=header.id 与文件名一致的
+   *  假设以真机校准）。cwd 需读首行 header，开销与收益不匹配，仅给 updatedAt。 */
+  private async lightSessionMeta(nativeId: string): Promise<{ updatedAt: number } | undefined> {
+    const sessionsDir = join(this.agentDir(), "sessions");
+    let projectDirs: string[];
+    try {
+      projectDirs = (await readdir(sessionsDir, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+        .map((entry) => join(sessionsDir, entry.name));
+    } catch {
+      return undefined;
+    }
+    for (const dir of projectDirs) {
+      let files: string[];
+      try {
+        files = (await readdir(dir)).filter((name) => name.endsWith(".jsonl"));
+      } catch {
+        continue;
+      }
+      const target = files.find((name) => name.slice(0, -".jsonl".length) === nativeId);
+      if (!target) continue;
+      try {
+        const info = await stat(join(dir, target));
+        return { updatedAt: info.mtimeMs };
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /** 007：空闲检查（默认视为空闲；执行中探测由 008 listRunningSessions 承担）。 */
   async checkIdle(params: Record<string, unknown>): Promise<{ idle: boolean }> {
     void params;
     return { idle: true };
@@ -343,4 +434,34 @@ async function timeoutFetch(url: string, init: RequestInit = {}, timeoutMs = 15_
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** 008：updatedAt 兼容解析——epoch 毫秒数或 ISO 字符串。 */
+function epochMsOrIso(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === "string" && value.length > 0) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+/** 从 pi-web /api/sessions 响应中宽容提取会话项（⬜ 以真机响应校准）：容忍
+ *  顶层数组、{sessions}/{items} 包装与 rpc {value} 包装；返回 undefined 表示
+ *  形状不符。每项仅保留未知形状下的候选字段（active/running/id/sessionId/
+ *  session/cwd/title/name/updatedAt），由 listRunningSessions 按需取用。 */
+function parseSessionsList(data: unknown): { items: Record<string, unknown>[] } | undefined {
+  const unwrap = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value;
+    if (!isRecord(value)) return undefined;
+    for (const key of ["items", "sessions", "list"]) {
+      if (Array.isArray(value[key])) return value[key];
+    }
+    if (isRecord(value.value)) return value.value;
+    return undefined;
+  };
+  const array = unwrap(data);
+  if (!Array.isArray(array)) return undefined;
+  const items = array.filter((entry): entry is Record<string, unknown> => isRecord(entry));
+  return { items };
 }

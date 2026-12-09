@@ -344,6 +344,38 @@ body {
   margin-left: auto;
 }
 
+/* 008 FR-208-011：turn 折叠（点击 .turn-meta 切换，折叠态仅显示 meta 行） */
+.turn-meta {
+  cursor: pointer;
+  user-select: none;
+}
+
+.turn-collapse {
+  width: 12px;
+  color: var(--text-muted);
+}
+
+.turn-body {
+  /* 折叠仅隐藏 blocks，meta 行保留（v-show 留占位，滚动锚点稳定） */
+}
+
+/* 008 FR-208-009：正文顶部右侧刷新按钮（左标题区自适应，窄屏换行不遮挡） */
+.transcript-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.transcript-header__main {
+  min-width: 0;
+  flex: 1;
+}
+
+.transcript-refresh {
+  flex: 0 0 auto;
+}
+
 .center-empty {
   margin: auto;
 }

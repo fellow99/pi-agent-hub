@@ -12,6 +12,7 @@ import type {
   ImportResult,
   NativeSessionMeta,
   PluginCapabilities,
+  RunningSessionItem,
   PluginInitializeParams,
   PluginInitializeResult,
   PluginInstance,
@@ -39,6 +40,8 @@ export class DshPlugin {
   private options: DshOptions = {};
   private instance: PluginInstance | undefined;
   private workDir = "";
+  /** 008-realtime-status：scan() 轻量缓存（根目录 mtime 未变即复用）。 */
+  private scanCache: { mtimeMs: number; files: SessionFile[] } | undefined;
 
   private readonly capabilities: PluginCapabilities = {
     collect: true,
@@ -50,7 +53,8 @@ export class DshPlugin {
     readStrategy: ["storage", "api"],
     deliveryStrategy: ["api"],
     largeReadMode: "temp-file",
-    watch: false,
+    // 008-realtime-status：支持 list_running_sessions 实时探测执行中会话。
+    watch: true,
   };
 
   async initialize(params: PluginInitializeParams): Promise<PluginInitializeResult> {
@@ -86,6 +90,17 @@ export class DshPlugin {
 
   private async scan(): Promise<SessionFile[]> {
     const root = this.root();
+    // 008-realtime-status：轻量扫描缓存。实时探测循环（~3s）会频繁触发 scan()，
+    // 而「遍历根目录 + 逐会话 stat」在大目录下开销明显，故缓存扫描结果。
+    // 失效代理取「根目录 mtime」：根下项目/会话目录的增删改名会改根 mtime；
+    // 已知失真：仅深层会话文件内容追加（目录项不变）不改根 mtime，此时缓存
+    // 不失效——由 3s 轮询的下一次目录变更（新建会话即触发）或 readSession 的
+    // 直读文件内容兜底，属可接受的近似交换。
+    const rootInfo = await stat(root).catch(() => undefined);
+    const rootMtimeMs = rootInfo?.mtimeMs ?? 0;
+    if (this.scanCache && this.scanCache.mtimeMs === rootMtimeMs) {
+      return this.scanCache.files;
+    }
     const result: SessionFile[] = [];
     let projects: string[];
     try {
@@ -126,6 +141,7 @@ export class DshPlugin {
         });
       }
     }
+    this.scanCache = { mtimeMs: rootMtimeMs, files: result };
     return result;
   }
 
@@ -292,6 +308,53 @@ export class DshPlugin {
     };
   }
 
+  /** 008-realtime-status：执行中会话探测（dsh web RPC session/list，FR-506-007）。
+   *  - 响应项 `running === true` 即 active；cold（agentAvailable=false）的会话
+   *    running 恒 false，天然排除，无需额外分支。
+   *  - updatedAt/cwd 优先取 scan() 缓存（根 mtime 未变即廉价命中），未知时以
+   *    Date.now() 兜底；dsh 接口不开箱给 title，仅在响应平铺时才携带。
+   *  - RPC 失败（超时/网络/agent 错误/未配 host）一律 warn + 空数组，绝不抛出，
+   *    避免拖垮 daemon 实时循环（spec §3）。 */
+  async listRunningSessions(): Promise<{ sessions: RunningSessionItem[] }> {
+    let rawItems: unknown[] | undefined;
+    try {
+      const data = await this.rpc<unknown>("session/list", {}, 30_000);
+      rawItems = extractListItems(data);
+    } catch (error) {
+      console.warn(`[sync-plugin-dsh] list_running_sessions failed: ${String(error)}`);
+      return { sessions: [] };
+    }
+    if (rawItems === undefined) {
+      console.warn("[sync-plugin-dsh] list_running_sessions: unexpected session/list response shape");
+      return { sessions: [] };
+    }
+    const files = await this.scan().catch(() => []);
+    const fileById = new Map(files.map((file) => [file.nativeId, file]));
+    const sessions: RunningSessionItem[] = [];
+    for (const item of rawItems) {
+      if (!isRecord(item) || item.running !== true) continue;
+      const nativeId = typeof item.id === "string" ? item.id
+        : typeof item.sessionId === "string" ? item.sessionId
+        : undefined;
+      if (!nativeId) continue;
+      const file = fileById.get(nativeId);
+      const updatedAt = typeof file?.updatedAt === "number" && file.updatedAt > 0
+        ? file.updatedAt
+        : (typeof item.updatedAt === "number" && item.updatedAt > 0 ? item.updatedAt : Date.now());
+      const session: RunningSessionItem = {
+        nativeId,
+        state: "active",
+        updatedAt,
+      };
+      const cwd = file?.cwd ?? (typeof item.cwd === "string" ? item.cwd : undefined);
+      if (cwd) session.cwd = cwd;
+      const title = typeof item.title === "string" ? item.title : undefined;
+      if (title) session.title = title;
+      sessions.push(session);
+    }
+    return { sessions };
+  }
+
   /** 007：空闲检查（默认视为空闲；session/active 状态读取 ⬜ 待接）。 */
   async checkIdle(params: Record<string, unknown>): Promise<{ idle: boolean }> {
     void params;
@@ -375,6 +438,28 @@ export class DshPlugin {
       bytes: (await stat(target)).size,
     };
   }
+}
+
+/** 从 dsh session/list 响应中宽容提取会话项数组。rpc() 封装已剥 {result:{value}}
+ *  一层，此处再容忍 items/sessions/顶层数组等形状（⬜ 真机响应校准中；
+ *  形状不符返回 undefined，由调用方 warn + 降级）。 */
+function extractListItems(data: unknown): unknown[] | undefined {
+  if (Array.isArray(data)) return data;
+  const record = isRecord(data) ? data : undefined;
+  if (!record) return undefined;
+  for (const key of ["items", "sessions", "list"]) {
+    const value = record[key];
+    if (Array.isArray(value)) return value;
+  }
+  const value = record.value;
+  if (Array.isArray(value)) return value;
+  if (isRecord(value)) {
+    for (const key of ["items", "sessions"]) {
+      const nested = value[key];
+      if (Array.isArray(nested)) return nested;
+    }
+  }
+  return undefined;
 }
 
 function decodeCwd(dirName: string): string | undefined {

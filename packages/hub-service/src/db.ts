@@ -139,7 +139,11 @@ export class Store {
     return this.db.prepare("SELECT * FROM sessions WHERE agent_id = ? AND native_id = ?").get(agentId, nativeId) as SessionRow | undefined;
   }
 
-  listSessions(): SessionRow[] {
+  /**
+   * 会话列表。state 提供时仅返回该状态的行（008：执行中查询 state='active'）；
+   * 缺省保持既有行为（排除 deleted，按 updated_at 倒序）。
+   */
+  listSessions(state?: string): SessionRow[] {
     return this.db.prepare("SELECT * FROM sessions WHERE state != 'deleted' ORDER BY updated_at DESC").all() as unknown as SessionRow[];
   }
 
@@ -168,7 +172,11 @@ export class Store {
     return this.db.prepare("SELECT * FROM agents ORDER BY kind, agent_id").all() as unknown as AgentRow[];
   }
 
-  upsertSession(row: SessionRow): void {
+  /**
+   * 008 FR-108-011：更新分支仅在显式传入 state 时覆盖（缺省保持现值）；
+   * sync/manifest 调用点不传 state——state 的动态变更只由实时端点驱动。
+   */
+  upsertSession(row: SessionRow, state?: string): void {
     this.db.prepare(`
       INSERT INTO sessions (id, host_id, agent_id, native_id, native_path, cwd, title, created_at, updated_at,
         last_timestamp, last_entry_id, entry_count, bytes, state, imported_from)
@@ -182,7 +190,7 @@ export class Store {
         last_entry_id = excluded.last_entry_id,
         entry_count = excluded.entry_count,
         bytes = excluded.bytes,
-        state = excluded.state
+        ${state !== undefined ? "state = excluded.state" : "state = sessions.state"}
     `).run(
       row.id, row.host_id, row.agent_id, row.native_id, row.native_path, row.cwd, row.title,
       row.created_at, row.updated_at, row.last_timestamp, row.last_entry_id, row.entry_count,

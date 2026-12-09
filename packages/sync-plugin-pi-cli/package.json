@@ -53,7 +53,7 @@
         "api"
       ],
       "largeReadMode": "temp-file",
-      "watch": false
+      "watch": true
     },
     "permissions": {
       "fsRead": [

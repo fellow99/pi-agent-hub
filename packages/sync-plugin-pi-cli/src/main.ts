@@ -15,6 +15,7 @@ runPluginServer({
   initialize: (params) => plugin.initialize(params as unknown as PluginInitializeParams) as Promise<PluginInitializeResult>,
   detect: () => plugin.detect(),
   list_sessions: () => plugin.listSessions(),
+  list_running_sessions: () => plugin.listRunningSessions(),
   read_session: (params) => plugin.readSession(params),
   deliver: (params) => plugin.deliver(params as unknown as DeliverRequest),
   get_model_info: (params) => plugin.getModelInfo(params),

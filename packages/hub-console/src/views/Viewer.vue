@@ -6,11 +6,21 @@ import TranscriptPane from "../components/TranscriptPane.vue";
 import FileTreePanel from "../components/FileTreePanel.vue";
 import SubagentPanel from "../components/SubagentPanel.vue";
 import { useViewport } from "../composables/useViewport.js";
+import { useRunningSessions } from "../composables/useRunningSessions.js";
 import type { SessionSummary } from "../api.js";
 
 const { isCompact, isNarrow } = useViewport();
+const running = useRunningSessions();
 
-const selectedSession = ref<SessionSummary | null>(null);
+const selectedBase = ref<SessionSummary | null>(null);
+
+/** 008 FR-208-007：选中会话与running 集合按 id 合并，注入 state="active" 供正文图标/标签判定。 */
+const selectedSession = computed<SessionSummary | null>(() => {
+  const base = selectedBase.value;
+  if (!base) return null;
+  const match = running.items.value.find((item) => item.id === base.id);
+  return match ? { ...base, state: match.state } : base;
+});
 const rightTab = ref<"files" | "subagents">("files");
 /** 主区 marker 跳转请求（携带 subagentId），由 SubagentPanel 消费。 */
 const jumpSubagentId = ref<string | null>(null);
@@ -38,7 +48,7 @@ const viewerClass = computed(() => ({
 const overlayVisible = computed(() => isCompact.value && (leftDrawerOpen.value || rightDrawerOpen.value));
 
 function selectSession(session: SessionSummary): void {
-  selectedSession.value = session;
+  selectedBase.value = session;
   rightTab.value = "files";
   jumpSubagentId.value = null;
   // 窄屏下选中会话后自动收起左栏，直接露出正文（FR-203-014）。

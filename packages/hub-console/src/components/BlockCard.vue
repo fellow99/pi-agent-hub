@@ -63,7 +63,7 @@ function onImageError() {
       class="block-md"
     />
 
-    <el-collapse v-else-if="block.kind === 'thinking'" class="block-thinking">
+    <el-collapse v-else-if="block.kind === 'thinking' && block.text.trim()" class="block-thinking">
       <el-collapse-item title="Thinking">
         <pre class="block-pre">{{ block.text }}</pre>
       </el-collapse-item>

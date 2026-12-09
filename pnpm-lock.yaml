@@ -26,6 +26,9 @@ importers:
       '@element-plus/icons-vue':
         specifier: ^2.3.1
         version: 2.3.2(vue@3.5.45(typescript@5.9.3))
+      '@pi-agent-hub/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       element-plus:
         specifier: ^2.9.3
         version: 2.14.8(vue@3.5.45(typescript@5.9.3))

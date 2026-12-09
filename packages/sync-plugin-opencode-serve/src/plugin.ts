@@ -13,6 +13,7 @@ import type {
   PluginInitializeParams,
   PluginInitializeResult,
   PluginInstance,
+  RunningSessionItem,
   SessionChunk,
 } from "@pi-agent-hub/protocol";
 import { PluginError, ensureDir, sha256File } from "@pi-agent-hub/sync-plugin-sdk";
@@ -39,6 +40,8 @@ export class OpencodePlugin {
   private options: OpencodeOptions = {};
   private instance: PluginInstance | undefined;
   private workDir = "";
+  /** 008：最近一次 listSessions 结果缓存（nativeId → meta），供 list_running_sessions 补全 updatedAt/title/cwd。 */
+  private lastList: Map<string, { updatedAt: number; title?: string; cwd?: string }> | undefined;
 
   private readonly capabilities: PluginCapabilities = {
     collect: true,
@@ -50,7 +53,8 @@ export class OpencodePlugin {
     readStrategy: ["api"],
     deliveryStrategy: ["api"],
     largeReadMode: "temp-file",
-    watch: false,
+    // 008-realtime-status：支持 list_running_sessions 实时探测执行中会话（FR-506-004）。
+    watch: true,
   };
 
   async initialize(params: PluginInitializeParams): Promise<PluginInitializeResult> {
@@ -148,6 +152,48 @@ export class OpencodePlugin {
       });
     }
     sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    // 008：缓存给 list_running_sessions 用（探测 active 时补全 updatedAt/title/cwd，避免再打一次列表接口）。
+    this.lastList = new Map(
+      sessions.map((s) => [s.nativeId, { updatedAt: s.updatedAt, title: s.title, cwd: s.cwd }]),
+    );
+    return { sessions };
+  }
+
+  /** 008-realtime-status：执行中会话探测（GET /api/session/active，FR-506-006）。
+   *  - 响应形状 `{data: {[sessionId]: {type:"running"}}}`：键集合即 active 集合（itemsOf 不适用，读原始 JSON）；
+   *  - updatedAt/title/cwd 优先取最近一次 listSessions 缓存，缓存未命中时 updatedAt 以 Date.now() 兜底，
+   *    title/cwd 未知则省略（不带半成品字段）；
+   *  - HTTP 失败（含 404）/响应形状不符一律 console.warn + 空数组，绝不抛出（spec §3：
+   *    探测失败不得让 daemon tick 崩，daemon 侧把该主机视为全部 idle，下一轮重试）。 */
+  async listRunningSessions(): Promise<{ sessions: RunningSessionItem[] }> {
+    let raw: unknown;
+    try {
+      raw = await this.request<unknown>("GET", "/api/session/active", undefined, 20_000);
+    } catch (error) {
+      console.warn(`[sync-plugin-opencode-serve] GET /api/session/active failed: ${String(error)}`);
+      return { sessions: [] };
+    }
+    const activeIds: string[] = [];
+    if (isRecord(raw) && isRecord(raw.data)) {
+      for (const key of Object.keys(raw.data)) {
+        if (key) activeIds.push(key);
+      }
+    } else {
+      console.warn("[sync-plugin-opencode-serve] GET /api/session/active: unexpected response shape");
+      return { sessions: [] };
+    }
+    const sessions: RunningSessionItem[] = [];
+    for (const id of activeIds) {
+      const meta = this.lastList?.get(id);
+      const item: RunningSessionItem = {
+        nativeId: id,
+        state: "active",
+        updatedAt: meta?.updatedAt ?? Date.now(),
+      };
+      if (meta?.title !== undefined) item.title = meta.title;
+      if (meta?.cwd !== undefined) item.cwd = meta.cwd;
+      sessions.push(item);
+    }
     return { sessions };
   }
 
@@ -186,6 +232,10 @@ export class OpencodePlugin {
       const id = typeof raw.id === "string" ? raw.id : "";
       // v2 message 端点为展开结构：user.text / assistant.content 在顶层（raw.data 无）。
       const data = isRecord(raw.data) ? raw.data : raw;
+      // FR-506-003：吐字中的 assistant 消息（time.completed 未落盘）不是消息边界，
+      // MUST NOT 进入 entries（否则 delta 会收集半条回复，产生撕裂的上报状态）。
+      const time = isRecord(data.time) ? data.time : undefined;
+      if (rowType === "assistant" && time?.completed === undefined) continue;
       const tsMs = pickNumber(
         isRecord(data.time) && data.time.created,
         raw.time_created, raw.timeCreated, raw.timestamp,

@@ -37,6 +37,9 @@ export interface TranscriptItem {
   blocks: TranscriptBlock[];
 }
 
+/** 008：执行中会话集合项（与 SessionSummary 同形，本地镜像）。 */
+export type RunningSessionSummary = SessionSummary;
+
 export interface SessionTreeAgentNode {
   key: string;
   hostId: string;
@@ -169,14 +172,25 @@ export async function getSessionTree(q?: string): Promise<SessionTreeResponse> {
   return api<SessionTreeResponse>(`/api/hub/session-tree${query}`);
 }
 
+/** 008 FR-108-009：`since`（epoch 毫秒，排他）——水位前进时增量拉取。 */
 export async function getTranscript(
   id: string,
   before?: number,
   tail = 100,
+  since?: number,
 ): Promise<{ items: TranscriptItem[]; hasMore: boolean; oldestSeq: number; newestSeq: number }> {
   const params = new URLSearchParams({ tail: String(tail) });
   if (before !== undefined) params.set("before", String(before));
+  if (since !== undefined) params.set("since", String(since));
   return api(`/api/hub/sessions/${encodeURIComponent(id)}/transcript?${params.toString()}`);
+}
+
+/** 008：执行中会话集合（state='active'；空数组即「当前无进行中的会话」）。 */
+export async function getRunningSessions(): Promise<{
+  items: RunningSessionSummary[];
+  nextCursor: null;
+}> {
+  return api<{ items: RunningSessionSummary[]; nextCursor: null }>("/api/hub/sessions/running");
 }
 
 export async function getSessionFiles(id: string): Promise<SessionFilesResponse> {

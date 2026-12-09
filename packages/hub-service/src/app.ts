@@ -23,7 +23,7 @@ import {
   type UserRole,
 } from "@pi-agent-hub/protocol";
 import { Store, type SessionRow } from "./db.js";
-import { SessionStore } from "./session-store.js";
+import { SessionStore, validateRealtimeBatch } from "./session-store.js";
 import { projectKey } from "./file-tree.js";
 import { SseHub } from "./sse.js";
 import { FsRequestStore } from "./fs-request-store.js";
@@ -269,6 +269,28 @@ export function createApp(options: AppOptions): express.Express {
       }
     }
     res.json({ serverTime: Date.now(), sessions: results } satisfies ManifestResponse);
+  });
+
+  // 008：执行中会话实时推送（Bearer；批量状态 + 可选 delta entries，单项独立成败）。
+  app.post("/api/v1/sessions/realtime", async (req, res) => {
+    const daemon = (req as AuthedRequest).daemon;
+    if (!daemon) { res.status(401).json({ error: { code: "token_unknown", message: "unknown token" } }); return; }
+    const validation = validateRealtimeBatch(req.body);
+    if (!validation.ok) {
+      // 超限 422 too_many_sessions，结构非法 400 invalid_request（FR-108-001）。
+      const status = validation.error.code === "too_many_sessions" ? 422 : 400;
+      res.status(status).json({ error: { code: validation.error.code, message: validation.error.message } });
+      return;
+    }
+    const results: Array<{ hubSessionId: string; state: "active" | "idle"; merged: number; skipped: number; lastTimestamp: number; lastEntryId: string; entryCount: number; error?: { code: string; message: string } }> = [];
+    let updated = 0;
+    for (const item of validation.sessions) {
+      // 单项独立处理：entries 合并失败仅该项记 error，state 仍更新（不整批回滚）。
+      const result = await sessions.syncFromRealtimeItem(item, daemon.name);
+      if (result.error === undefined) updated += 1;
+      results.push(result);
+    }
+    res.json({ serverTime: Date.now(), updated, sessions: results });
   });
 
   app.post("/api/v1/sync/sessions/:id", async (req, res) => {
@@ -585,6 +607,11 @@ export function createApp(options: AppOptions): express.Express {
     res.json(payload);
   });
 
+  // 008：执行中会话集合（state='active'，Cookie 登录即可，viewer 只读；FR-108-007/008）。
+  app.get("/api/hub/sessions/running", (_req, res) => {
+    res.json({ items: store.listSessions("active").map((row) => sessions.summary(row)), nextCursor: null });
+  });
+
   app.get("/api/hub/sessions/:id", (req, res) => {
     const row = store.getSession(req.params.id);
     if (!row) {
@@ -597,7 +624,17 @@ export function createApp(options: AppOptions): express.Express {
   app.get("/api/hub/sessions/:id/transcript", async (req, res) => {
     const tail = Math.min(Number(req.query.tail ?? 100) || 100, 500);
     const before = req.query.before ? Number(req.query.before) : undefined;
-    const result = await sessions.transcript(req.params.id, tail, before);
+    // 008 FR-108-009：since（epoch 毫秒，排他）——非法数值按 400 拒绝，避免静默全量。
+    let since: number | undefined;
+    if (req.query.since !== undefined) {
+      const raw = typeof req.query.since === "string" ? req.query.since : String(req.query.since);
+      since = Number(raw);
+      if (!Number.isFinite(since)) {
+        res.status(400).json({ error: { code: "invalid_request", message: "since must be a number" } });
+        return;
+      }
+    }
+    const result = await sessions.transcript(req.params.id, tail, before, since);
     if (result.unavailable) {
       // 会话镜像文件缺失：返回 404 而非 500（内容不可用，可能是会话目录被清理/未重同步）
       res.status(404).json({ error: { code: "content_unavailable", message: "session content not available (mirror file missing)" } });

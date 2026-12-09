@@ -14,8 +14,10 @@ import type {
   PluginInitializeParams,
   PluginInitializeResult,
   PluginInstance,
+  RunningSessionItem,
   SessionChunk,
 } from "@pi-agent-hub/protocol";
+import { REALTIME_LIMITS } from "@pi-agent-hub/protocol";
 import { PluginError, ensureDir, ensureParent, expandHome, sha256File } from "@pi-agent-hub/sync-plugin-sdk";
 import {
   createSessionHeader,
@@ -32,6 +34,7 @@ import {
   type SessionHeader,
 } from "@pi-agent-hub/pi-session";
 import { promptPiSession, queryModelInfo } from "./pi-rpc.js";
+import { PiStateProbePool } from "./pi-state-probe.js";
 
 interface PiPluginOptions {
   agentDir?: string;
@@ -211,6 +214,10 @@ export class PiPlugin {
   private lastPromptAt = new Map<string, number>();
   /** list_sessions 扫描缓存：(size, mtime) 未变则复用，避免每 30s 重扫全部会话文件。 */
   private readonly sessionScans = new Map<string, CachedScan>();
+  /** 008：pi 会话执行中探针池（FR-506-005，只读 get_state 常驻子进程）。 */
+  protected readonly probePool = new PiStateProbePool();
+  /** 连续非 active 计数（≥2 回收探针，避免常驻池无界增长）。 */
+  private readonly inactiveStreak = new Map<string, number>();
 
   private readonly capabilities: PluginCapabilities = {
     collect: true,
@@ -222,7 +229,8 @@ export class PiPlugin {
     readStrategy: ["storage"],
     deliveryStrategy: ["api"],
     largeReadMode: "temp-file",
-    watch: false,
+    /** 008：支持执行中会话实时探测（list_running_sessions）。 */
+    watch: true,
   };
 
   async initialize(params: PluginInitializeParams): Promise<PluginInitializeResult> {
@@ -315,8 +323,159 @@ export class PiPlugin {
     return value;
   }
 
+  /**
+   * 008：delta 尾部窗口读取。返回 undefined 表示交给全量路径（头部不可解析或检测到分支断链）；
+   * 否则返回窗口内 ts > since 的增量条目（可能为空——确认本轮无新增）。
+   */
+  private async deltaTailChunk(
+    file: string,
+    since: number,
+    lastEntryId?: string,
+  ): Promise<SessionChunk | undefined> {
+    const info = await stat(file);
+    const handle = await open(file, "r");
+    try {
+      const headLength = Math.min(info.size, HEAD_BYTES);
+      const head = Buffer.alloc(headLength);
+      if (headLength > 0) await handle.read(head, 0, headLength, 0);
+      const headLines = splitLines(head.toString("utf8"), info.size > headLength ? "last" : "none");
+      const headerRecord = headLines.map(parseLine).find(isSessionHeader);
+      if (!headerRecord) return undefined;
+      const title = this.cachedTitle(file) ?? lastSessionInfoName(headLines);
+
+      const found: CanonicalEntry[] = [];
+      let window = Math.min(info.size, TAIL_BYTES);
+      for (;;) {
+        const start = Math.max(0, info.size - window);
+        const tail = Buffer.alloc(window);
+        await handle.read(tail, 0, window, start);
+        const lines = splitLines(tail.toString("utf8"), start > 0 ? "first" : "none");
+        let sawEntry = false;
+        for (let index = lines.length - 1; index >= 0; index -= 1) {
+          const value = parseLine(lines[index] ?? "");
+          if (!isSessionEntry(value) || !isRecord(value)) continue;
+          sawEntry = true;
+          const entry = value as CanonicalEntry;
+          const ms = timestampMs(entry);
+          if (ms === undefined) continue;
+          if (ms > since) found.push(entry);
+          if (lastEntryId && entry.id === lastEntryId) {
+            // 断链检测：lastEntryId 下一条的 parentId 不同且 ts > since → 分支续写，回退全量
+            const nextLine = lines[index - 1];
+            if (nextLine !== undefined) {
+              const next = parseLine(nextLine);
+              if (isSessionEntry(next) && isRecord(next)) {
+                const nextEntry = next as CanonicalEntry;
+                const nextMs = timestampMs(nextEntry);
+                if (nextMs !== undefined && nextMs > since && nextEntry.parentId !== entry.id) {
+                  return undefined;
+                }
+              }
+            }
+          }
+        }
+        if (!sawEntry && start === 0) break;
+        if (sawEntry) break;
+        if (start === 0) break;
+        window = Math.min(info.size, window * TAIL_GROWTH);
+      }
+
+      found.reverse(); // 倒序扫描 → 恢复追加顺序
+      const lastTs = found.length > 0 ? timestampMs(found[found.length - 1]!) : undefined;
+      return {
+        mode: "delta",
+        since,
+        entries: found,
+        meta: {
+          cwd: typeof headerRecord.cwd === "string" ? headerRecord.cwd : "",
+          title,
+          createdAt: Date.parse(String(headerRecord.timestamp)),
+          updatedAt: lastTs ?? info.mtimeMs,
+          state: "idle",
+        },
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
   private titleOf(entries: readonly CanonicalEntry[]): string | undefined {
     return titleOfRecords(entries);
+  }
+
+  /** 008：从 list_sessions 扫描缓存取标题（实时探测避免重复解析）。 */
+  private cachedTitle(file: string): string | undefined {
+    const cached = this.sessionScans.get(file);
+    return cached?.value.title;
+  }
+
+  /**
+   * 008：执行中会话探测（FR-506-005）。
+   * 候选 = 文件 mtime 新鲜（piCandidateWindowMs）或已在探针池；
+   * get_state 的 isStreaming || isCompacting 为 active 判据；连续 2 轮非 active 回收探针。
+   */
+  async listRunningSessions(): Promise<{ sessions: RunningSessionItem[] }> {
+    const sessionsDir = join(this.agentDir(), "sessions");
+    let projectDirs: string[];
+    try {
+      projectDirs = (await readdir(sessionsDir, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+        .map((entry) => join(sessionsDir, entry.name));
+    } catch {
+      return { sessions: [] };
+    }
+
+    const now = Date.now();
+    const windowMs = REALTIME_LIMITS.piCandidateWindowMs;
+    const active: RunningSessionItem[] = [];
+    for (const dir of projectDirs) {
+      let files: string[];
+      try {
+        files = (await readdir(dir)).filter((file) => file.endsWith(".jsonl")).map((file) => join(dir, file));
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        try {
+          const info = await stat(file);
+          const scanned = await this.scanCached(file, info.size, info.mtimeMs);
+          if (!scanned) continue;
+          // 候选新鲜度：最后条目时间戳或文件 mtime 在窗口内（空会话文件以 mtime 判定）
+          const fresh =
+            (scanned.updatedAt !== undefined && scanned.updatedAt >= now - windowMs) ||
+            info.mtimeMs >= now - windowMs;
+          if (!fresh && !this.probePool.has(file)) continue;
+          let isActive = false;
+          try {
+            isActive = await this.probePool.isActive(file, this.agentDir(), this.options.piCommand ?? "pi");
+          } catch (error) {
+            console.warn(`[pi-cli] running probe failed for ${file}: ${String(error)}`);
+            isActive = false;
+          }
+          if (!isActive) {
+            const streak = (this.inactiveStreak.get(file) ?? 0) + 1;
+            if (streak >= 2) {
+              this.probePool.dispose(file);
+              this.inactiveStreak.delete(file);
+            } else {
+              this.inactiveStreak.set(file, streak);
+            }
+            continue;
+          }
+          this.inactiveStreak.delete(file);
+          active.push({
+            nativeId: scanned.header.id,
+            state: "active",
+            updatedAt: scanned.updatedAt ?? info.mtimeMs,
+            title: scanned.title,
+            cwd: scanned.header.cwd,
+          });
+        } catch {
+          // skip unreadable session files
+        }
+      }
+    }
+    return { sessions: active };
   }
 
   private async findSessionPath(nativeId: string): Promise<string> {
@@ -331,6 +490,15 @@ export class PiPlugin {
     const since = typeof params.since === "number" ? params.since : undefined;
     const lastEntryId = typeof params.lastEntryId === "string" ? params.lastEntryId : undefined;
     const file = await this.findSessionPath(nativeId);
+
+    // 008：delta 尾部窗口短路（FR-008-007）——只解析尾部窗口内 ts > since 的条目；
+    // 窗口内无满足条目时直接返回空增量，避免每 3 秒全量解析大文件。
+    // lastEntryId 在窗口内且下一条目 parentId 断链（分支续写）→ 回退全量路径。
+    if (since !== undefined) {
+      const fast = await this.deltaTailChunk(file, since, lastEntryId);
+      if (fast) return fast;
+    }
+
     const parsed = await readSessionFile(file);
     let mode: "delta" | "full" = since === undefined ? "full" : "delta";
 

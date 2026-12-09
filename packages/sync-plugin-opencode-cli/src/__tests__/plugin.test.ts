@@ -132,4 +132,13 @@ describe("OpencodeCliPlugin CLI 形态", () => {
     expect(info.models[0]).toMatchObject({ provider: "opencode-free", modelId: "gpt-4o", reasoning: false, thinkingLevels: ["off"] });
     expect(info.currentModel).toBeNull();
   });
+
+  it("listRunningSessions 返回空数组（CLI 形态无常驻 server，已知限制，FR-506-009）", async () => {
+    const plugin = await makePlugin();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sessions } = await plugin.listRunningSessions();
+    expect(sessions).toEqual([]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });

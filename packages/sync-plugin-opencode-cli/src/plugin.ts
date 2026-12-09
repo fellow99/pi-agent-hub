@@ -55,7 +55,8 @@ export class OpencodeCliPlugin {
     readStrategy: ["cli"],
     deliveryStrategy: ["cli"],
     largeReadMode: "temp-file",
-    watch: false,
+    // 008-realtime-status：声明支持实时探测；CLI 形态实际返回空数组（见 listRunningSessions，FR-506-009 已知限制）。
+    watch: true,
   };
 
   async initialize(params: PluginInitializeParams): Promise<PluginInitializeResult> {
@@ -239,6 +240,14 @@ export class OpencodeCliPlugin {
     void params;
     // CLI 形态每次 deliver 都是同步阻塞的 run；无常驻状态可查，视为空闲。
     return { idle: true };
+  }
+
+  /** 008-realtime-status：CLI 形态无常驻 server，无法探测执行中会话（FR-506-009，已知限制）。
+   *  返回空数组 + warn 日志：daemon 实时循环据此把该主机视为无 active 会话，
+   *  终态推送由 daemon 侧历史 active 项生成；不抛出，避免拖垮 daemon tick。 */
+  async listRunningSessions(): Promise<{ sessions: never[] }> {
+    console.warn("opencode-cli: no resident server; running-state detection unsupported (known limitation)");
+    return { sessions: [] };
   }
 
   async importSession(_request: ImportRequest): Promise<ImportResult> {

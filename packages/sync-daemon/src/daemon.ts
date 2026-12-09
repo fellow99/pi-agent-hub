@@ -14,6 +14,7 @@ import type {
 import { FS_REQUEST_EVENT, MODEL_INFO_REQUEST_EVENT } from "@pi-agent-hub/protocol";
 import { PluginManager, type AgentRuntime } from "./plugin-manager.js";
 import { HubClient, type HubEvent } from "./hub-client.js";
+import { RealtimeLoop } from "./realtime.js";
 import { FsBridge, FsError } from "./fs-bridge.js";
 import { DeliverExecutor } from "./deliver-executor.js";
 import { Logger } from "./logger.js";
@@ -42,6 +43,8 @@ export class Daemon {
   private readonly executor: DeliverExecutor;
   /** syncAll 串行化标记：hub 隧道慢时上一轮会超过 30s 调度间隔。 */
   private syncing = false;
+  /** 008 实时循环（3s）；undefined 表示尚未 start 或已 stop。 */
+  private realtime: RealtimeLoop | undefined;
 
   constructor(private readonly config: SyncDaemonConfig) {
     this.hub = new HubClient(config);
@@ -101,11 +104,21 @@ export class Daemon {
     };
     this.controlState = controlState;
     this.control = await startControlServer(controlState, this.pluginRoot, this.logger);
+    // 008：实时循环与 SSE、30s syncAll 并行；paused gate 在 tick 内判定，暂停无需重启循环。
+    this.realtime = new RealtimeLoop({
+      manager: this.manager,
+      hub: this.hub,
+      isPaused: () => this.controlState?.paused ?? false,
+      log: this.logger,
+    });
     if (once) {
+      // 一次性模式：先跑一轮实时探测，再全量同步，随后随 daemon 退出。
+      await this.realtime.tickOnce();
       await this.syncAll();
       await this.stop();
       return;
     }
+    this.realtime.start();
     // SSE 事件连接必须先于首次全量同步启动且不 await：远程主机会话量大时首次 syncAll
     // 可能持续很久（海量 upload），若先 await 会把 runEvents 饿死，导致 hub 侧始终看不到
     // 活跃事件连接（FS Bridge 等下发能力报 host_offline）。runEvents 内部自带断线重连。
@@ -120,6 +133,8 @@ export class Daemon {
     if (this.stopping) return;
     this.stopping = true;
     this.abort.abort();
+    // 先清实时 interval，不等在途 tick（FR-408-003）。
+    this.realtime?.stop();
     this.control?.close();
     await this.manager.stop();
   }
@@ -179,6 +194,8 @@ export class Daemon {
     await this.refreshKnownCwds(discoveredCwds);
     if (agents.length === 0) return;
     const manifest = await this.hub.manifest({ agents });
+    // 008：manifest 水位作为实时 delta 的 since 起点（同源缓存）。
+    this.realtime?.noteWatermarks(manifest.sessions);
     for (const item of manifest.sessions) {
       if (item.status === "skipped" || item.status === "quota" || item.status === "error") continue;
       const runtime = this.manager.list().find((candidate) => candidate.agentId === item.agentId);

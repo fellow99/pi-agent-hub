@@ -276,8 +276,8 @@ onBeforeUnmount(() => pollController?.abort());
         type="textarea"
         :autosize="{ minRows: 1, maxRows: 6 }"
         :disabled="disabled"
-        placeholder="输入消息，Enter 发送 / Shift+Enter 换行"
-        @keydown.enter.exact.prevent="void send()"
+        placeholder="输入消息，Enter 换行 / Ctrl+Enter 发送"
+        @keydown.enter.ctrl.prevent="void send()"
       />
       <el-button type="primary" :disabled="!canSend" :loading="sending" @click="void send()">发送</el-button>
     </div>
