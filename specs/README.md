@@ -18,10 +18,10 @@
 | 模块 | hub-console（2XX） | 2 目录 / 4 文件 | console 前端、实时视图 |
 | 模块 | sync-daemon-tray（3XX） | 1 目录 / 2 文件 | Tauri 托盘 |
 | 模块 | sync-daemon（4XX） | 2 目录 / 4 文件 | 端侧守护、实时推送 |
-| 模块 | sync-plugin-*（5XX） | 6 目录 / 12 文件 | pi-cli(CLI)/ opencode-serve / opencode-cli(CLI) / dsh / pi-web(Server API) / 会话运行态探测 |
-| **合计** | | **20 目录 / 50 文件** | |
+| 模块 | sync-plugin-*（5XX） | 7 目录 / 16 文件 | pi-cli(CLI)/ opencode-serve / opencode-cli(CLI) / dsh / pi-web(Server API) / 会话运行态探测 / **pi-desktop 同步插件（PiDesktop 契约 v1）** |
+| **合计** | | **21 目录 / 54 文件** | |
 
-> 项目级顶层文档 10 个 + 模块级 20 目录（含 004/005/008 需求级 4 文件：spec/plan/tasks/test-cases）= 50 个文档文件。
+> 项目级顶层文档 10 个 + 模块级 21 目录（含 004/005/008/507 需求级 4 文件：spec/plan/tasks/test-cases）= 54 个文档文件。
 
 ---
 
@@ -118,6 +118,7 @@
 | 模块规格 · hub-console | [208-console-realtime/spec.md](./208-console-realtime/spec.md) / [plan.md](./208-console-realtime/plan.md) | 轮询 composable/树节点/正文增强 |
 | 模块规格 · sync-daemon | [408-daemon-realtime/spec.md](./408-daemon-realtime/spec.md) / [plan.md](./408-daemon-realtime/plan.md) | RealtimeLoop/暂停恢复/终态推送 |
 | 模块规格 · sync-plugin-* | [506-plugin-session-state/spec.md](./506-plugin-session-state/spec.md) / [plan.md](./506-plugin-session-state/plan.md) | 五插件执行中探测（pi 探针池/opencode active/dsh running/pi-web） |
+| 模块规格 · pi-desktop 插件 | [507-plugin-pi-desktop/spec.md](./507-plugin-pi-desktop/spec.md) / [plan.md](./507-plugin-pi-desktop/plan.md) / [tasks.md](./507-plugin-pi-desktop/tasks.md) / [test-cases.md](./507-plugin-pi-desktop/test-cases.md) | PiDesktop 契约 v1：设置分区「中枢服务」+ daemon 子进程监督（复用 daemon/pi-web adapter） |
 
 ---
 
@@ -255,6 +256,21 @@
 | 功能规格 | [505-plugin-opencode-cli/spec.md](./505-plugin-opencode-cli/spec.md) | CLI 采集/下发/模型需求 |
 | 技术方案 | [505-plugin-opencode-cli/plan.md](./505-plugin-opencode-cli/plan.md) | spawn CLI 实现 |
 
+### 507 — Pi Desktop 同步插件（plugin-pi-desktop / PiDesktop 契约 v1）
+
+> **Pi Desktop 专用的同步插件**（PiDesktop manifest `contract: 1`，不是 daemon 的 sync-plugin）：
+> 设置分区「中枢服务」（enabled/hubUrl/hostName/hubToken）+ 面板状态页；Node 入口拉起并监督
+> `@pi-agent-hub/sync-daemon` 子进程（`ELECTRON_RUN_AS_NODE` fork），daemon 装载
+> `@pi-agent-hub/sync-plugin-pi-web` 对接 Pi Desktop 内嵌 pi-web（磁盘采集 + HTTP 下发）。
+> 反向需求：`host.piwebBaseUrl` 暴露与 spawn 退路验证（落盘 knowledge-base）。
+
+| 文档 | 链接 | 说明 |
+|------|------|------|
+| 功能规格 | [507-plugin-pi-desktop/spec.md](./507-plugin-pi-desktop/spec.md) | manifest/设置字段/daemon 监督/降级链 |
+| 技术方案 | [507-plugin-pi-desktop/plan.md](./507-plugin-pi-desktop/plan.md) | 状态机/配置生成/E2E |
+| 任务清单 | [507-plugin-pi-desktop/tasks.md](./507-plugin-pi-desktop/tasks.md) | T1–T14 |
+| 测试用例 | [507-plugin-pi-desktop/test-cases.md](./507-plugin-pi-desktop/test-cases.md) | 单测/E2E/真机三组 |
+
 ---
 
 ## 九、模块编号一览
@@ -276,6 +292,7 @@
 | 503 | dsh 插件 | plugin-dsh | sync-plugin（5XX） |
 | 504 | pi-web 插件（Server API） | plugin-pi-web | sync-plugin（5XX） |
 | 505 | opencode CLI 插件（CLI 调用） | plugin-opencode-cli | sync-plugin（5XX） |
+| 507 | Pi Desktop 同步插件（PiDesktop 契约 v1） | plugin-pi-desktop | pi-desktop 插件（5XX，非 daemon 插件） |
 
 > 注：编号连续无跳号。004 为跨工程需求索引（含 spec/plan/tasks/test-cases）。
 

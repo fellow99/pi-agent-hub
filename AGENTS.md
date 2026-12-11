@@ -38,6 +38,7 @@
 | `packages/sync-plugin-pi-cli/`、`-pi-web/` | pi 适配器（CLI/RPC 形态、pi-web Server API 形态） |
 | `packages/sync-plugin-opencode-serve/`、`-opencode-cli/` | opencode 适配器（HTTP 形态、CLI 形态） |
 | `packages/sync-plugin-dsh/` | deepseek-harness 适配器（zstd JSONL + dsh web RPC） |
+| `packages/pi-plugin-pi-desktop/` | Pi Desktop 专用同步插件（PiDesktop 契约 v1）：设置分区「中枢服务」+ daemon 子进程监督 |
 | `packages/sync-daemon/` | 端侧守护：插件监管、manifest 差分同步、SSE 分派、本地控制 API、FS Bridge 执行 |
 | `packages/hub-service/` | 中心服务：Express 5 + `node:sqlite`，同步/SSE/console API/静态托管 |
 | `packages/hub-console/` | 控制台 SPA（Vue 3 + Element Plus + md-editor-v3） |
@@ -134,7 +135,7 @@ pnpm --filter @pi-agent-hub/sync-daemon-tray tauri:build    # 需 Rust/Cargo + �
 ## 七、规格文档体系（specs / docs）
 
 - **编号规则**：`0XX` 公共模块（protocol / pi-session / plugin-sdk / 跨工程需求 004~007）·
-  `1XX` hub-service · `2XX` hub-console · `3XX` 托盘 · `4XX` sync-daemon · `5XX` sync-plugin-*。
+  `1XX` hub-service · `2XX` hub-console · `3XX` 托盘 · `4XX` sync-daemon · `5XX` sync-plugin-*（507 为 pi-desktop 插件，非 daemon 插件）。
 - 每个模块目录成对提供 `spec.md`（需求/验收）＋ `plan.md`（方案）；复杂模块再加 `tasks.md` / `test-cases.md`。
 - `docs/0XX` 是**设计输入**（规划、逐字段协议、插件指南、专题设计）；`specs/` 是**as-built**（以源码为准）。
   两者冲突时**以源码为准**，并修正文档，不要反向臆测。
