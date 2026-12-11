@@ -80,6 +80,15 @@ importers:
         specifier: ^5.0.0
         version: 5.0.6
 
+  packages/pi-plugin-pi-desktop:
+    dependencies:
+      '@pi-agent-hub/sync-daemon':
+        specifier: 0.1.3
+        version: 0.1.3
+      '@pi-agent-hub/sync-plugin-pi-web':
+        specifier: 0.1.3
+        version: 0.1.3
+
   packages/pi-session:
     dependencies:
       '@pi-agent-hub/protocol':
@@ -816,6 +825,16 @@ packages:
 
   '@marijn/find-cluster-break@1.0.4':
     resolution: {integrity: sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==}
+
+  '@pi-agent-hub/sync-daemon@0.1.3':
+    resolution: {integrity: sha512-4yIyZXHRR0Sed/dZqtWDkS7dKSs7QQBcf8OJ1BBJ6wsjpm0JGu5gdZjEllybjEI1Zp61mk5pg2IXHYH0LZL5Vw==}
+    engines: {node: '>=22.19.0'}
+    hasBin: true
+
+  '@pi-agent-hub/sync-plugin-pi-web@0.1.3':
+    resolution: {integrity: sha512-7gHiZuJMTkWtRWtmQ9j0qSSddvkdwjLRasgBD0iyDcBlEkmohOqWcxN2xqalRTRN/dIGVYOER/YiJSPEW+rMsA==}
+    engines: {node: '>=22.19.0'}
+    hasBin: true
 
   '@rollup/rollup-android-arm-eabi@4.68.0':
     resolution: {integrity: sha512-Ta2n0ntLfzP0LqwwcXOIh2z0mnHjlxMS+h4Y9lo+w33Quyf9KFKEi9QZ2IKqeEBKr0qxNpXc/DQjz5KVIs8AEA==}
@@ -2481,6 +2500,18 @@ snapshots:
       vue: 3.5.45(typescript@5.9.3)
 
   '@marijn/find-cluster-break@1.0.4': {}
+
+  '@pi-agent-hub/sync-daemon@0.1.3':
+    dependencies:
+      '@pi-agent-hub/pi-session': link:packages/pi-session
+      '@pi-agent-hub/protocol': link:packages/protocol
+      '@pi-agent-hub/sync-plugin-sdk': link:packages/sync-plugin-sdk
+
+  '@pi-agent-hub/sync-plugin-pi-web@0.1.3':
+    dependencies:
+      '@pi-agent-hub/pi-session': link:packages/pi-session
+      '@pi-agent-hub/protocol': link:packages/protocol
+      '@pi-agent-hub/sync-plugin-sdk': link:packages/sync-plugin-sdk
 
   '@rollup/rollup-android-arm-eabi@4.68.0':
     optional: true

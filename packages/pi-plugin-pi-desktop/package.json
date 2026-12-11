@@ -1,0 +1,42 @@
+{
+  "name": "@pi-agent-hub/pi-plugin-pi-desktop",
+  "version": "0.1.3",
+  "description": "Pi Desktop 专用同步插件（PiDesktop 契约 v1）：设置分区「中枢服务」+ sync-daemon 子进程监督",
+  "license": "MIT",
+  "type": "module",
+  "PiDesktop": {
+    "contract": 1,
+    "node": "./dist/node.js",
+    "ui": "./dist/ui.js",
+    "slots": ["settings", "panel"],
+    "settings": {
+      "title": "中枢服务",
+      "fields": [
+        { "key": "enabled", "type": "boolean", "label": "启用中枢同步", "default": false },
+        { "key": "hubUrl", "type": "string", "label": "中枢服务地址", "placeholder": "http://192.168.1.10:12380" },
+        { "key": "hostName", "type": "string", "label": "本端名称", "description": "留空则使用电脑名" },
+        { "key": "hubToken", "type": "password", "label": "本端令牌" }
+      ]
+    },
+    "permissions": ["config.own"],
+    "runtime": "auto"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@pi-agent-hub/sync-daemon": "0.1.3",
+    "@pi-agent-hub/sync-plugin-pi-web": "0.1.3"
+  }
+}
