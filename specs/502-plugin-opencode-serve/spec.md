@@ -62,7 +62,7 @@
 - FR-502-012: 成功后 MUST 返回 ok + completed；完成态可用 `GET /api/session/{id}/message` 或事件流核对。
 
 ### 3.6 空闲与导出
-- FR-502-013: `checkIdle` MUST 依据 server 会话运行状态（`GET /api/session/active` ⬜）或默认 `{idle:true}`。
+- FR-502-013: `checkIdle` MUST 依据 server 会话运行状态（`GET /api/session/active`，解析接受 map/数组双形态 ⬜ 真机）或默认 `{idle:true}`。
 - FR-502-014: `exportNative` MUST 拉取 `GET /api/experimental/session/{id}/export`（或本地存储投影）落盘 + sha256/bytes。
 - FR-502-015: `importSession` MUST 返回 `unsupported`。
 
@@ -99,7 +99,7 @@
 - opencode v2 以 `opencode serve` headless 常驻（pm2）；默认监听 127.0.0.1 + 空闲端口（≥4096）。
 - v2 会话/消息均落 `{data}/opencode.db`（`session_v2/session_message/session_part/session_inbox`）——同步优先 HTTP，
   db 为备用参考。
-- ⬜ 待真机：thinkingLevels 映射（model variant vs 无专属 API）、checkIdle（session/active）、
+- ⬜ 待真机：thinkingLevels 映射（model variant vs 无专属 API）、checkIdle（session/active）、008 执行中探测双形态形状校准。
   图片多文件 PromptInput 实际行为。
 
 ## 8. 依赖

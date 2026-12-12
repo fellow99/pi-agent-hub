@@ -160,7 +160,8 @@ export class OpencodePlugin {
   }
 
   /** 008-realtime-status：执行中会话探测（GET /api/session/active，FR-506-006）。
-   *  - 响应形状 `{data: {[sessionId]: {type:"running"}}}`：键集合即 active 集合（itemsOf 不适用，读原始 JSON）；
+   *  - 响应形状优先 `{data: {[sessionId]: 对象}}`（键集合即 active 集合）；数组形态
+   *    `{data: [...ids]}` 同为防御接受（⬜ 真机校准：opencode 版本间 API 形状可能漂移）；
    *  - updatedAt/title/cwd 优先取最近一次 listSessions 缓存，缓存未命中时 updatedAt 以 Date.now() 兜底，
    *    title/cwd 未知则省略（不带半成品字段）；
    *  - HTTP 失败（含 404）/响应形状不符一律 console.warn + 空数组，绝不抛出（spec §3：
@@ -173,12 +174,8 @@ export class OpencodePlugin {
       console.warn(`[sync-plugin-opencode-serve] GET /api/session/active failed: ${String(error)}`);
       return { sessions: [] };
     }
-    const activeIds: string[] = [];
-    if (isRecord(raw) && isRecord(raw.data)) {
-      for (const key of Object.keys(raw.data)) {
-        if (key) activeIds.push(key);
-      }
-    } else {
+    const activeIds = parseActiveSessionIds(raw);
+    if (activeIds === undefined) {
       console.warn("[sync-plugin-opencode-serve] GET /api/session/active: unexpected response shape");
       return { sessions: [] };
     }
@@ -467,4 +464,24 @@ async function timeoutFetch(url: string, init: RequestInit = {}, timeoutMs = 15_
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * 解析 /api/session/active 的 active 集合：
+ * - `{data: {[sessionId]: 任意}}`：键集合（opencode 文档形态）；
+ * - `{data: ["id", ...]}` / 顶层数组：防御形态（版本漂移兜底，⬜ 真机校准）。
+ * 返回 undefined 表示形状不符（调用方 warn + 空数组）。
+ */
+export function parseActiveSessionIds(raw: unknown): string[] | undefined {
+  let container: unknown = raw;
+  if (isRecord(raw) && "data" in raw) container = raw.data;
+  if (isRecord(container)) {
+    const ids = Object.keys(container).filter((key) => key !== "");
+    return ids.length > 0 ? ids : undefined;
+  }
+  if (Array.isArray(container)) {
+    const ids = container.filter((id): id is string => typeof id === "string" && id !== "");
+    return ids.length > 0 ? ids : undefined;
+  }
+  return undefined;
 }

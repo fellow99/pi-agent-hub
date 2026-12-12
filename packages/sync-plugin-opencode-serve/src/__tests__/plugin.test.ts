@@ -150,3 +150,21 @@ describe("OpencodePlugin Server API 形态", () => {
     expect(result.capabilities.watch).toBe(true);
   });
 });
+
+describe("parseActiveSessionIds（008 防御双形态）", () => {
+  it("map 形态：data 键集合", async () => {
+    const { parseActiveSessionIds } = await import("../plugin.js");
+    expect(parseActiveSessionIds(ACTIVE_MAP)).toEqual(["ses_aaa", "ses_unknown"]);
+    expect(parseActiveSessionIds({ data: { x: 1 } })).toEqual(["x"]);
+  });
+
+  it("数组形态：data 数组 / 顶层数组", async () => {
+    const { parseActiveSessionIds } = await import("../plugin.js");
+    expect(parseActiveSessionIds({ data: ["ses_1", "ses_2"] })).toEqual(["ses_1", "ses_2"]);
+    expect(parseActiveSessionIds(["ses_1"])).toEqual(["ses_1"]);
+    expect(parseActiveSessionIds({ data: [] })).toBeUndefined();
+    expect(parseActiveSessionIds({})).toBeUndefined();
+    expect(parseActiveSessionIds(null)).toBeUndefined();
+    expect(parseActiveSessionIds("oops")).toBeUndefined();
+  });
+});

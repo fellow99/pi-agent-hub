@@ -64,9 +64,12 @@ sync-plugin-*（list_running_sessions：各 agent 原生方式探测执行中会
 - FR-008-001: 五个采集插件 MUST 新增 RPC 方法 `list_running_sessions`，返回**当前执行中**的会话数组
   （`{nativeId, state:"active", updatedAt, title?, cwd?}`），无则空数组（806 见 506 规格）。
 - FR-008-002: pi-cli MUST 以常驻 `pi --mode rpc` 探针子进程（每执行中会话一个）读取 `get_state` 的
-  `isStreaming || isCompacting` 作为 active 判据；候选会话（文件 mtime 新鲜或已在探测池）由 mtime 窗口触发建池。
-- FR-008-003: opencode-serve MUST 以 `GET /api/session/active` 的返回集合判定 active。
-- FR-008-004: dsh MUST 以 web RPC `session/list` 的 `running` 字段判定 active（冷安全，不激活 Agent）。
+  `isStreaming || isCompacting` 作为 active 判据；候选会话（文件 mtime 新鲜或已在探测池）由 mtime 窗口触发建池
+  （已对照 pi 源码核实：`rpc-mode.ts:466` 处理 get_state，`rpc-types.ts` RpcSessionState 含 isStreaming/isCompacting）。
+- FR-008-003: opencode-serve MUST 以 `GET /api/session/active` 的返回集合判定 active；
+  解析接受 map（`data` 键集合）与数组双形态（防御版本漂移，⬜ 真机校准；提交见 20261212 审查）。
+- FR-008-004: dsh MUST 以 web RPC `session/list` 的 `running` 字段判定 active（冷安全，不激活 Agent）；
+  `_request` 包装已真机 E2E 验证（部署文档 §16.3），`running` 字段随真机持续校准。
 - FR-008-005: pi-web MUST 以其 HTTP API 的 sessions 响应判定 active——真机取证（2026-12-12）：pi-web `GET /api/sessions` 将执行态放在顶层 `runningSessionIds` 数组（`getRunningRpcSessionIds`，`pi-web/app/api/sessions/route.ts`），会话项不带 active/running 字段；插件按该集合判定（提交 `3329946`）。
 - FR-008-006: opencode-cli MUST 返回空数组（无常驻 server 无法探测），文档化为已知限制。
 - FR-008-007: 全部插件：吐字中的消息 MUST NOT 进入采集面——pi/dsh 存档只在消息边界落盘（天然满足）；
