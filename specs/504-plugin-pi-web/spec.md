@@ -24,7 +24,7 @@
 ### 1.3 范围
 - 包含：initialize/detect、listSessions（磁盘）、readSession（full/delta）、getModelInfo（HTTP）、
   deliver（HTTP：set_model / set_thinking_level / prompt + images）、checkIdle、exportNative（磁盘）。
-- 不包含：importSession（`unsupported`）；pi-web 会话运行态读取（checkIdle 默认空闲，⬜ 待接 `/api/sessions` active 字段）。
+- 不包含：importSession（`unsupported`）；pi-web 会话运行态读取：`listRunningSessions` 走 `GET /api/sessions` 顶层 `runningSessionIds` 集合判定（真机取证 2026-12-12，`pi-web/app/api/sessions/route.ts`；提交 `3329946`）。
 
 ## 2. 用户故事
 - 作为 hub 控制台用户，我可以在 pi-web 会话上选择模型、选择思维强度并发送文本/图片消息。
@@ -63,7 +63,7 @@
 - FR-504-013: 成功后 MUST 返回 ok + state=completed；带图时 warnings 注明「图片已送达服务端」。
 
 ### 3.5 空闲与原生导出
-- FR-504-014: `checkIdle` MUST 返回 `{idle:true}`（会话运行态读取 ⬜ 待接 pi-web `/api/sessions` active）。
+- FR-504-014: `checkIdle` MUST 返回 `{idle:true}`（会话运行态读取由 008 `listRunningSessions` 承担，按 `/api/sessions` 顶层 `runningSessionIds` 集合判定）。
 - FR-504-015: `exportNative` MUST 复制原 jsonl 到 workDir，返回 `format:"pi-jsonl-v3"` + sha256 + bytes。
 - FR-504-016: `importSession` MUST 返回 `unsupported`（语义上不支持）。
 
