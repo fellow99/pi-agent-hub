@@ -4,6 +4,8 @@
   "description": "Pi Desktop 专用同步插件（PiDesktop 契约 v1）：设置分区「中枢服务」+ sync-daemon 子进程监督",
   "license": "MIT",
   "type": "module",
+  "main": "./dist/node.js",
+  "types": "./dist/node.d.ts",
   "PiDesktop": {
     "contract": 1,
     "node": "./dist/node.js",
