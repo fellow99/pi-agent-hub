@@ -311,13 +311,12 @@ export class PiWebPlugin {
     return { mode, since, entries: output, meta };
   }
 
-  /** 008-realtime-status：执行中会话探测（pi-web GET /api/sessions，active 字段判定，FR-506-008）。
-   *  ⬜ 以真机响应校准：会话列表接口的字段名（id/sessionId、active/running、
-   *  cwd/title/updatedAt）未在真机取证，此处按多候选字段防御解析，HTTP 失败、
-   *  响应形状不符或 active 信号缺失时一律 warn + 空数组，绝不抛出（spec §3）。
-   *  active/running 之外不重复携带字段；updatedAt/cwd/title 优先取 API 回传，
-   *  缺失时回退磁盘轻量查找（lightSessionMeta，仅 stat，不全量解析），
-   *  再缺则以 Date.now() 兜底。 */
+  /** 008-realtime-status：执行中会话探测（pi-web GET /api/sessions）。
+   *  真机取证（pi-web app/api/sessions/route.ts）：执行态在**顶层 `runningSessionIds`**
+   *  数组（getRunningRpcSessionIds），会话项本身不带 active/running 字段；逐项
+   *  active/running 仅作为其它部署形态的防御回退。HTTP 失败、响应形状不符或
+   *  running 集合无法确定时一律 warn + 空数组，绝不抛出（spec §3）。
+   *  updatedAt/cwd/title 优先取 API 回传，缺失时回退磁盘轻量查找（仅 stat）。 */
   async listRunningSessions(): Promise<{ sessions: RunningSessionItem[] }> {
     const base = this.serverBase();
     if (!base) {
@@ -325,6 +324,7 @@ export class PiWebPlugin {
       return { sessions: [] };
     }
     let items: Record<string, unknown>[] | undefined;
+    let runningIds: Set<string> | undefined;
     try {
       const response = await timeoutFetch(`${base}/api/sessions`, { headers: this.authHeaders() }, 15_000);
       if (!response.ok) {
@@ -332,13 +332,17 @@ export class PiWebPlugin {
         return { sessions: [] };
       }
       const data: unknown = await response.json().catch(() => null);
-      items = parseSessionsList(data)?.items;
+      const parsed = parseSessionsList(data);
+      items = parsed?.items;
       if (!items) {
         console.warn("[sync-plugin-pi-web] GET /api/sessions: unexpected response shape");
         return { sessions: [] };
       }
-      if (!items.some((item) => item.active === true || item.running === true)) {
-        console.warn("[sync-plugin-pi-web] GET /api/sessions: active/running 字段缺失（⬜ 以真机响应校准）");
+      // 顶层 runningSessionIds（pi-web 实形态）；逐项信号为防御回退
+      runningIds = parsed?.runningIds?.length ? new Set(parsed.runningIds) : undefined;
+      const hasItemSignal = items.some((item) => item.active === true || item.running === true);
+      if (!runningIds && !hasItemSignal) {
+        console.warn("[sync-plugin-pi-web] GET /api/sessions: 无法确定执行中集合（runningSessionIds 缺失且无逐项信号）");
         return { sessions: [] };
       }
     } catch (error) {
@@ -347,11 +351,14 @@ export class PiWebPlugin {
     }
     const sessions: RunningSessionItem[] = [];
     for (const item of items) {
-      if (item.active !== true && item.running !== true) continue;
       const nativeId = typeof item.id === "string" ? item.id
         : typeof item.sessionId === "string" ? item.sessionId
         : (typeof item.session === "string" ? item.session : undefined);
       if (!nativeId) continue;
+      const isRunning = runningIds?.has(nativeId)
+        || item.active === true
+        || item.running === true;
+      if (!isRunning) continue;
       const meta = await this.lightSessionMeta(nativeId);
       const updatedAt = epochMsOrIso(item.updatedAt) ?? meta?.updatedAt ?? Date.now();
       const session: RunningSessionItem = {
@@ -450,7 +457,7 @@ function epochMsOrIso(value: unknown): number | undefined {
  *  顶层数组、{sessions}/{items} 包装与 rpc {value} 包装；返回 undefined 表示
  *  形状不符。每项仅保留未知形状下的候选字段（active/running/id/sessionId/
  *  session/cwd/title/name/updatedAt），由 listRunningSessions 按需取用。 */
-function parseSessionsList(data: unknown): { items: Record<string, unknown>[] } | undefined {
+function parseSessionsList(data: unknown): { items: Record<string, unknown>[]; runningIds?: string[] } | undefined {
   const unwrap = (value: unknown): unknown => {
     if (Array.isArray(value)) return value;
     if (!isRecord(value)) return undefined;
@@ -463,5 +470,20 @@ function parseSessionsList(data: unknown): { items: Record<string, unknown>[] } 
   const array = unwrap(data);
   if (!Array.isArray(array)) return undefined;
   const items = array.filter((entry): entry is Record<string, unknown> => isRecord(entry));
-  return { items };
+  // pi-web 实形态：顶层 runningSessionIds（getRunningRpcSessionIds）；收集在解包前
+  let rawIds: unknown = undefined;
+  const rpc = unwrapRpc(data);
+  if (rpc !== undefined) {
+    rawIds = rpc["runningSessionIds"];
+  } else if (isRecord(data)) {
+    rawIds = data["runningSessionIds"];
+  }
+  const runningIds = Array.isArray(rawIds)
+    ? rawIds.filter((id): id is string => typeof id === "string")
+    : undefined;
+  return { items, runningIds };
+}
+
+function unwrapRpc(value: unknown): Record<string, unknown> | undefined {
+  return isRecord(value) && isRecord(value.value) ? value.value : undefined;
 }
