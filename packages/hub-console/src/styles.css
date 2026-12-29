@@ -242,14 +242,6 @@ body {
   font-size: 12px;
 }
 
-.tree-node__host {
-  flex: 0 1 auto;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .tree-node__session {
   display: flex;
   flex-direction: column;
@@ -323,8 +315,8 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 12px 14px;
-  margin-bottom: 12px;
+  padding: 4px 12px;
+  margin-bottom: 8px;
 }
 
 .turn-meta {
@@ -333,7 +325,6 @@ body {
   gap: 10px;
   color: var(--text-secondary);
   font-size: 12px;
-  margin-bottom: 8px;
 }
 
 .turn-seq {
@@ -458,6 +449,10 @@ body {
 .block-thinking {
   border-left: 3px solid var(--thinking-border);
   padding-left: 10px;
+}
+
+.block-thinking .el-collapse-item__header {
+  min-height: 32px;
 }
 
 .block-meta {
